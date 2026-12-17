@@ -51,21 +51,43 @@ knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE, tidy = TRU
 ##################################
 # Loading tree and data
 ##################################
-# Bring in the fly tree
+# Bring in the fly tree. It spells D. meridionalis "D.meridionalisa" (the tip sits among its repleta-group relatives), so match the data.
   tree <- read.tree(here::here("phylogeny/", "drosi2.tre"))
+  tree$tip.label[tree$tip.label == "D.meridionalisa"] <- "D.meridionalis"
 
-# Grab our data
-   data <- read.csv(here::here("data", "drosi_data.csv"))
+# Grab our data. One row per CTmax measurement. Names are standardised because some rows write "D. affinis" and others "D.affinis".
+  raw <- read.csv(here::here("data", "drosi_data.csv")) %>% mutate(species = gsub(" ", "", species))
 
 ##################################
-# Summary Data
+# One row per species
 ##################################
+# CTmax: van Heerwaarden et al. (PNAS) where a species has it, otherwise Parratt et al. (2021). The two sources agree poorly, so each species takes one source rather than their mean. CTmax from the chronic-exposure study (van Heerwaarden & Sgrò 2021) is not used; every species in it has another CTmax.
+# Fertility limit: acute values only (Parratt et al. 2021). The chronic values (van Heerwaarden & Sgrò 2021) are a different measure, 3-8 °C lower for the same species.
+# z: one value per species (the file repeats it on every row of a species).
+  data <- raw %>% group_by(species) %>%
+                  summarise(ctmax_pnas = mean(ctmax[grepl("PNAS", study)]),
+                         ctmax_parratt = mean(ctmax[study == "Parrat et al 2021"]),
+                                  cfts = mean(cfts[stress == "acute"], na.rm = TRUE),
+                                 tdt_z = mean(tdt_z, na.rm = TRUE)) %>%
+                  mutate(ctmax = ifelse(is.nan(ctmax_pnas), ctmax_parratt, ctmax_pnas),
+                     ctmax_src = case_when(!is.nan(ctmax_pnas) ~ "PNAS", !is.nan(ctmax_parratt) ~ "Parratt"),
+                         across(c(ctmax, cfts, tdt_z), ~ ifelse(is.nan(.x), NA, .x))) %>%
+                  select(species, ctmax, cfts, tdt_z, ctmax_src)
 
-sum <- data  %>% group_by(species)  %>% summarise(ctmax = mean(ctmax, na.rm = TRUE),
-                                                   cfls = mean(cfts, na.rm = TRUE),
-                                                   tdt_z = mean(cfts, na.rm = TRUE))  %>% data.frame()
+# z for the 8 species measured for this study, estimated from the raw knockdown times (Supplementary Materials). drosi_data.csv holds 7 of them rounded to 1 dp and lacks D. rubida, so use the estimates themselves.
+  new_spp <- c(bip = "D.bipectinata", bir = "D.birchii", hydei = "D.hydei", kik = "D.kikkawai",
+                ps = "D.pseudoananassae", rub = "D.rubida", sim = "D.simulans", sulf = "D.sulfurigaster")
+  tdt_new <- read.csv(here::here("data", "tdt_curves.csv")) %>% split(.$group) %>% lapply(tdt_calc) %>%
+             bind_rows(.id = "group") %>% mutate(species = unname(new_spp[group]))
+  z_file  <- data$tdt_z[match(tdt_new$species, data$species)]
+  stopifnot(all(abs(tdt_new$z - z_file) < 0.05, na.rm = TRUE)) # the file's values are these, rounded
 
-num_spp <- sapply(sum, function(x) sum(!is.na(x)))
+  data <- data %>% full_join(select(tdt_new, species, z_new = z), by = "species") %>%
+                   mutate(tdt_z = ifelse(is.na(z_new), tdt_z, z_new)) %>%
+                   select(-z_new) %>% arrange(species) %>% data.frame()
+
+# Number of species we have data for
+  n_spp_obtained <- nrow(data)
 ```
 
 ## Applying Multivariate Modelling Approaches 
@@ -83,9 +105,14 @@ num_spp <- sapply(sum, function(x) sum(!is.na(x)))
 # functions
   source(here::here("R", "func.R"))
   t <- tree_checks(tree2, data = data, dataCol = "species", type = "check")
-  data <- data %>% mutate(species = gsub(" ", "", species),
-                          phylo = species,
-                          obs = 1:n()) %>% filter(!species %in% t$Species_InData_But_NotTree) 
+  data <- data %>% mutate(phylo = species,
+                          obs = 1:n()) %>% filter(!species %in% t$Species_InData_But_NotTree)
+
+# Number of species analysed (those in the tree) and how many of them have data for each trait
+  num_spp <- c(species = nrow(data), ctmax = sum(!is.na(data$ctmax)),
+                  cfls = sum(!is.na(data$cfts)), tdt_z = sum(!is.na(data$tdt_z)),
+         ctmax_parratt = sum(data$ctmax_src == "Parratt", na.rm = TRUE)) # species whose CTmax comes from Parratt et al. (2021)
+
   tree3 <- tree_checks(tree2, data = data, dataCol = "species", type = "prune")
   tree_checks(tree3, data = data, dataCol = "species", type = "check")
 
@@ -113,35 +140,37 @@ num_spp <- sapply(sum, function(x) sum(!is.na(x)))
 #| 
 ### MCMCglmm Bayesian models. Deals with missing data using data augmentation
 
+# One row per species, so species-specific (non-phylogenetic) deviations are the residual (units); a separate species effect would not be identifiable.
 rerun = FALSE
 if(rerun){
-    prior = list(R = list(V = diag(3), nu=1.002), 
-               G = list(G1=list(V = diag(3), nu = 1.002),
-                        G2=list(V = diag(3), nu = 1.002)))
-  
+    prior = list(R = list(V = diag(3), nu=1.002),
+               G = list(G1=list(V = diag(3), nu = 1.002)))
+
   data$animal = data$phylo
-  
-  mcmcglmm_model <- MCMCglmm::MCMCglmm(cbind(ctmax, cfts, tdt_z) ~ -1 + trait, random = ~us(trait):animal + us(trait):species, rcov = ~us(trait):units ,pedigree=tree3,burnin=1000, nitt = 300000, thin = 5, family = rep("gaussian", 3), prior = prior, pl = TRUE, pr = TRUE, data = data)
-  
-  # We'll also z-transform to make the correlation easier to calculate. 
+
+  set.seed(2026)
+  mcmcglmm_model <- MCMCglmm::MCMCglmm(cbind(ctmax, cfts, tdt_z) ~ -1 + trait, random = ~us(trait):animal, rcov = ~us(trait):units ,pedigree=tree3,burnin=1000, nitt = 300000, thin = 5, family = rep("gaussian", 3), prior = prior, pl = TRUE, pr = TRUE, data = data)
+
+  # We'll also z-transform to make the correlation easier to calculate.
   data <- data %>% mutate(z_ctmax = scale(ctmax),
                            z_cfts = scale(cfts),
                           z_tdt_z = scale(tdt_z))
-  
-  mcmcglmm_model_z_trans <- MCMCglmm::MCMCglmm(cbind(z_ctmax, z_cfts, z_tdt_z) ~ -1 + trait, random = ~us(trait):animal + us(trait):species, rcov = ~us(trait):units, pedigree=tree3,burnin=1000, nitt = 300000, thin = 5, family = rep("gaussian", 3), prior = prior, pl = TRUE, pr = TRUE, data = data)
-  
-  # Ditch phylogeny to see if there is support for including it or not. DIC is WAY lower for phylogenetic model, so good to include it.
-  prior2 = list(R = list(V = diag(3), nu=1.002), 
-               G = list(G1=list(V = diag(3), nu = 1.002)))
-  mcmcglmm_model_z_trans_nophylo <- MCMCglmm::MCMCglmm(cbind(z_ctmax, z_cfts, z_tdt_z) ~ -1 + trait, random = ~us(trait):species, rcov = ~us(trait):units, pedigree=tree3,burnin=1000, nitt = 300000, thin = 5, family = rep("gaussian", 3), prior = prior2, pl = TRUE, pr = TRUE, data = data)
-  
-  saveRDS(mcmcglmm_model, file =  here::here("output/model", "mcmcglmm_model"))
-  saveRDS(mcmcglmm_model_z_trans, file = here::here("output/model", "mcmcglmm_model_z_trans")) 
-  saveRDS(mcmcglmm_model_z_trans_nophylo, file =  here::here("output/model", "mcmcglmm_model_z_trans_nophylo")) 
+
+  set.seed(2026)
+  mcmcglmm_model_z_trans <- MCMCglmm::MCMCglmm(cbind(z_ctmax, z_cfts, z_tdt_z) ~ -1 + trait, random = ~us(trait):animal, rcov = ~us(trait):units, pedigree=tree3,burnin=1000, nitt = 300000, thin = 5, family = rep("gaussian", 3), prior = prior, pl = TRUE, pr = TRUE, data = data)
+
+  # Ditch phylogeny to see if there is support for including it or not: residual (species-level) covariance only.
+  prior2 = list(R = list(V = diag(3), nu=1.002))
+  set.seed(2026)
+  mcmcglmm_model_z_trans_nophylo <- MCMCglmm::MCMCglmm(cbind(z_ctmax, z_cfts, z_tdt_z) ~ -1 + trait, rcov = ~us(trait):units, burnin=1000, nitt = 300000, thin = 5, family = rep("gaussian", 3), prior = prior2, pl = TRUE, data = data)
+
+  saveRDS(mcmcglmm_model, file =  here::here("output/model", "mv_species.rds"))
+  saveRDS(mcmcglmm_model_z_trans, file = here::here("output/model", "mv_species_z_trans.rds"))
+  saveRDS(mcmcglmm_model_z_trans_nophylo, file =  here::here("output/model", "mv_species_z_trans_nophylo.rds"))
 } else{
-                mcmcglmm_model <- readRDS(here::here("output/model/", "mcmcglmm_model"))
-        mcmcglmm_model_z_trans <- readRDS(here::here("output/model/", "mcmcglmm_model_z_trans"))
-mcmcglmm_model_z_trans_nophylo <- readRDS(here::here("output/model/", "mcmcglmm_model_z_trans_nophylo"))
+                mcmcglmm_model <- readRDS(here::here("output/model/", "mv_species.rds"))
+        mcmcglmm_model_z_trans <- readRDS(here::here("output/model/", "mv_species_z_trans.rds"))
+mcmcglmm_model_z_trans_nophylo <- readRDS(here::here("output/model/", "mv_species_z_trans_nophylo.rds"))
 }
 
 ```
@@ -160,20 +189,15 @@ mcmcglmm_model_z_trans_nophylo <- readRDS(here::here("output/model/", "mcmcglmm_
 ctmax_blups <- extract_blups(sol, trait ="ctmax")
   cfts_blups <- extract_blups(sol, trait ="cfts")
   
-# Remember that these are BLUPs. They are deviations from the intercept. So, to get back to the z we need to add the intercept to each of them.
-      z <- z_BLUPS[["phy"]] + z_BLUPS[["spp"]] + sol[, "traittdt_z"]
-  ctmax <- ctmax_blups[["phy"]] + ctmax_blups[["spp"]]+ sol[, "traitctmax"]
-   cfts <- cfts_blups[["phy"]] + cfts_blups[["spp"]]+ sol[, "traitcfts"]
-
-# Clean up names so they are just species names
-      colnames(z) <- gsub("traittdt_z.animal.", "", colnames(z))
-  colnames(ctmax) <- gsub("traitctmax.animal.", "", colnames(ctmax))
-   colnames(cfts) <- gsub("traitcfts.animal.", "", colnames(cfts))
+# Remember that these are BLUPs. They are deviations from the intercept. So, to get back to the z we need to add the intercept to each of them. Each species' estimate is the phylogenetic prediction: intercept + phylogenetic BLUP (columns are named by species).
+      z <- z_BLUPS[["phy"]] + sol[, "traittdt_z"]
+  ctmax <- ctmax_blups[["phy"]] + sol[, "traitctmax"]
+   cfts <- cfts_blups[["phy"]] + sol[, "traitcfts"]
 
 # Have a look at how well the model gets the actual data correct.
     check_z <- predict_accuracy(data, z, trait = tdt_z)
 check_ctmax <- predict_accuracy(data, ctmax, trait = ctmax)
- check_cfls <- predict_accuracy(data, cfts, trait = cfts) # Something wrong here.
+ check_cfls <- predict_accuracy(data, cfts, trait = cfts)
    
   # Plot the data
     plot(check_z$trait ~ check_z$est, ylab = "True Slope (z)", xlab = "Estimated Slope", pch = 16, cex = 2)
@@ -183,45 +207,27 @@ check_ctmax <- predict_accuracy(data, ctmax, trait = ctmax)
     plot(check_cfls$trait ~ check_cfls$est, ylab = "True CFLs", xlab = "Estimated CFLs", pch = 16, cex = 2)
     abline(a = 0, b = 1, col = "red")
 
-  # Check phylogeneic signal. Need to think about the covariance here. 
-    # CTMax - Yes
+  # Check phylogeneic signal: phylogenetic H2 = phylogenetic variance / (phylogenetic + residual variance). With one row per species the residual is the species-level, non-phylogenetic variance.
+    # CTMax
       phylo_ctmax <- vcv[,"traitctmax:traitctmax.animal"]
-        spp_ctmax <- vcv[,"traitctmax:traitctmax.species"]
       units_ctmax <- vcv[,"traitctmax:traitctmax.units"]
-      
-      h2_ctmax = phylo_ctmax / (phylo_ctmax + spp_ctmax + units_ctmax)
-      spp_ctmax <- spp_ctmax / (phylo_ctmax + spp_ctmax + units_ctmax)
+         h2_ctmax <- phylo_ctmax / (phylo_ctmax + units_ctmax)
       posterior.mode(h2_ctmax)
       HPDinterval(h2_ctmax)
 
-      posterior.mode(spp_ctmax)
-      HPDinterval(spp_ctmax)
-
-    # CFL - Yes
+    # CFL
       phylo_cfls <- vcv[,"traitcfts:traitcfts.animal"]
-        spp_cfls <- vcv[,"traitcfts:traitcfts.species"]
       units_cfls <- vcv[,"traitcfts:traitcfts.units"]
-      
-      h2_cfls = phylo_cfls / (phylo_cfls + spp_cfls + units_cfls)
-     spp_cfls = spp_cfls / (phylo_cfls + spp_cfls + units_cfls)
+         h2_cfls <- phylo_cfls / (phylo_cfls + units_cfls)
       posterior.mode(h2_cfls)
       HPDinterval(h2_cfls)
 
-       posterior.mode(spp_cfls)
-      HPDinterval(spp_cfls)
-      
-    # z - Yes
+    # z
       phylo_z <- vcv[,"traittdt_z:traittdt_z.animal"]
-        spp_z <- vcv[,"traittdt_z:traittdt_z.species"]
       units_z <- vcv[,"traittdt_z:traittdt_z.units"]
-      
-      h2_z = phylo_z / (phylo_z + spp_z + units_z)
-      spp_z = spp_z / (phylo_z + spp_z + units_z)
+         h2_z <- phylo_z / (phylo_z + units_z)
       posterior.mode(h2_z)
       HPDinterval(h2_z)
-
-      posterior.mode(spp_z)
-      HPDinterval(spp_z)
 ```
 
 ```{r, correlations}
@@ -260,26 +266,25 @@ Phylogenetic comparative approaches could be leveraged to help fill these knowle
 
 Here we use powerful multivariate hierachical models (i.e., multi-response models) that are capable of dealing with missing data, and provide a means by which multiple physiological thermal tolerance measures can be modelled simultaneously [@Pottier2023; @Noble2021]. When used in conjunction with an understanding of the phylogenetic relationships among species and/or populations, such modelling approaches can provide informed estimates for species missing data and explicitly estimate the covariance between tolerance measures while accounting for their uncertainty. 
 
-We integrated static lethal limits ($CT_{max}$) collected by Heerwaarden & Sgrò @Heerwaarden2021 and Kellerman *et al* @Kellerman2012 with dynamic lethal limit measures from TDT curces [i.e., slope ($z^{TDT}$) and intercept ($CT_{max}^{TDT}$)] estimated by Jorgensen *et al* @Jorgensen2019 and Rezende *et al* @Rezende2014. We also collected data to estimate TDT curve parameters for eight additonal species following protocols outlined in Jorgensen *et al* @Orsted2022 and Rezende *et al* @Rezende2014 (See *Supplementary Materials*). Critical fertility limits for *Drosophilids* were compiled from @Parratt2021 and @Heerwaarden2021. These data were integrated with data on lethal limits at the species-level. Overall, we obtained data for `r num_spp[1]` species ($N_{CT_{max}}$ = `r num_spp[2]` species; $N_{z^{TDT}}$ = `r num_spp[4]` species and $N_{CFLs}$ = `r num_spp[3]` species). When the same species were sampled multiple times we retained within species variation in models. We then fit the following model in R (vers. `r paste0(R.Version()$major, ".", R.Version()$minor)`)[@R2023] with the package *MCMCglmm* (vers. `r utils::packageVersion("MCMCglmm")`), which uses data augmentation during model fittng to estimate missing data [@Hadfield2010]:
+We integrated static lethal limits ($CT_{max}$) collected by Heerwaarden & Sgrò @Heerwaarden2021, Kellerman *et al* @Kellerman2012 and Parratt *et al* @Parratt2021 <!-- CHECK (Claude, 2026-12-18): CTmax now comes from the rows labelled "van heerwaarden PNAS" in drosi_data.csv and, for species without those, from Parratt et al. 2021. Rows from van Heerwaarden & Sgrò 2021 (Nature Communications, chronic exposure) are no longer used. Confirm which paper(s) the "van heerwaarden PNAS" values come from, and whether @Heerwaarden2021 still belongs here. --> with dynamic lethal limit measures from TDT curces [i.e., slope ($z^{TDT}$) and intercept ($CT_{max}^{TDT}$)] estimated by Jorgensen *et al* @Jorgensen2019 and Rezende *et al* @Rezende2014. We also collected data to estimate TDT curve parameters for eight additonal species following protocols outlined in Jorgensen *et al* @Orsted2022 and Rezende *et al* @Rezende2014 (See *Supplementary Materials*). Critical fertility limits for *Drosophilids* after acute heat exposure were compiled from @Parratt2021; fertility limits after chronic exposure [@Heerwaarden2021] measure a different trait and were not included. These data were integrated with data on lethal limits at the species-level. Overall, we obtained data for `r n_spp_obtained` species, `r num_spp[["species"]]` of which were in the phylogeny and analysed ($N_{CT_{max}}$ = `r num_spp[["ctmax"]]` species; $N_{z^{TDT}}$ = `r num_spp[["tdt_z"]]` species and $N_{CFLs}$ = `r num_spp[["cfls"]]` species). Each species contributed one row of data. Where a species' $CT_{max}$ had been measured in more than one study, we used a single estimate rather than averaging across protocols, taking the estimate of @Parratt2021 only for the `r num_spp[["ctmax_parratt"]]` species with no other $CT_{max}$. We then fit the following model in R (vers. `r paste0(R.Version()$major, ".", R.Version()$minor)`)[@R2023] with the package *MCMCglmm* (vers. `r utils::packageVersion("MCMCglmm")`), which uses data augmentation during model fittng to estimate missing data [@Hadfield2010]:
 
 $$
 \begin{bmatrix}
  CT_{max} \\
  z^{TDT} \\
  CFLs
-\end{bmatrix} = u_{i,k} + p_{k} + sp_{k} + e_{i,k}
+\end{bmatrix} = u + p_{k} + e_{k}
 $$
 
 
 $$
 \begin{aligned}
- & p_{k} \sim N\left(0, \sigma^2_{p} \textbf{A}\right) \\ 
- & sp_{k} \sim N\left(0, \sigma^2_{sp} \textbf{I}\right) \\
- & e_{i,k} \sim N\left(0, \sigma^2_{e} \textbf{I}\right)
+ & p_{k} \sim N\left(0, \sigma^2_{p} \textbf{A}\right) \\
+ & e_{k} \sim N\left(0, \sigma^2_{e} \textbf{I}\right)
 \end{aligned}
 $$
 
-where $u_{i,k}$ is the overall mean (intercept) for each trait for each observation, *i*, for species, *k*; $p_{k}$ and $sp_{k}$ are phylogenetic (evolutionary) and species effects (i.e., ecological species effects) (assumed to be sampled from a normal distribution) with the evolutionary relatedness being structured according to the phylogenetic relatedness matrix ($\textbf{A}$) as opposed to an identity matrix ($\textbf{I}$). Heat tolerance measures are modelled according to a multivariate normal distribution. Covariances between thermal tolerance measures at each random effect level are also estimated. 
+where $u$ is the overall mean (intercept) for each trait; $p_{k}$ is the phylogenetic (evolutionary) effect for species *k*, structured according to the phylogenetic relatedness matrix ($\textbf{A}$); and $e_{k}$ is the residual for species *k*, which captures species-specific (non-phylogenetic) deviations that are independent among species (identity matrix, $\textbf{I}$). Heat tolerance measures are modelled according to a multivariate normal distribution, and covariances between thermal tolerance measures are estimated at both the phylogenetic and residual levels.
 
 ##### Evolutionary signatures of thermal tolerance in *Drosophilids*
 
@@ -291,9 +296,16 @@ The model predicted known data reasonably well for most traits (correlation betw
 ##### Static lethal limits are evolutionarily correlated with sub-lethal limits in *Drosophilids*
 Interestingly, there was a reasonably strong phylogenetic correlation between $CT_{max}$ and critical fertility limits in *Drosophilids* (r = `r posterior.mode(phylocor_ctmax_cfls)`, 95% CI: `r HPDinterval(phylocor_ctmax_cfls)[,"lower"]` to `r HPDinterval(phylocor_ctmax_cfls)[,"upper"]`, @fig-treesub), but not between $CT_{max}$, CFLs and the slope from TDT curves (cor($CT_{max}$, $z^{TDT}$) = `r posterior.mode(phylocor_ctmax_tdt)`, 95% CI: `r HPDinterval(phylocor_ctmax_tdt)[,"lower"]` to `r HPDinterval(phylocor_ctmax_tdt)[,"upper"]`; cor(CFLs, $z^{TDT}$) = `r posterior.mode(phylocor_tdt_cfls)`, 95% CI: `r HPDinterval(phylocor_tdt_cfls)[,"lower"]` to `r HPDinterval(phylocor_tdt_cfls)[,"upper"]`). These results suggest that sub-lethal measures, such as CFLs strongly coincide with a species' upper lethal limit. It would be interesting to understand if this is a general phenomena across more taxonomic groups. 
 
+```{r, fig1-caption}
+#| include: false
+# Figure 1 caption, built here because its numbers come from the data
+fig1_cap <- paste0("(a) Phylogenetic relationships among the ", num_spp[['species']], " *Drosophila* species analysed. Each ring shows which species have data for a trait (coloured) and which do not and are imputed by the model (grey): inner ring, $CT_{max}$; middle ring, $z^{TDT}$; outer ring, critical fertility limit (CFL). (b) Observed TDT slope ($z^{TDT}$) against the model's phylogenetic estimate for the ", num_spp[['tdt_z']], " species with data; dashed line, 1:1. (c) $CT_{max}$ against CFL for the ", sum(!is.na(data$ctmax) & !is.na(data$cfts)), " species with both.")
+```
+
 ```{r, fig-treesub}
 #| label: fig-treesub
-#| fig-cap: Species included in the dataset and their phylogenetic relationships.
+#| fig-cap: !expr fig1_cap
+#| out-width: "6.5in"
 #| echo: false
 #| message: false
 
@@ -301,35 +313,50 @@ data_ct_cfts <- data  %>% group_by(species)  %>% summarise(ctmax_m = mean(ctmax)
                                                           cfts_m = mean(cfts),
                                                    tdt_z_m = mean(tdt_z))  %>% data.frame()
 
+# Figure 1 is written as a PDF (vector, for submission) and a PNG (for the Word render). rerun = TRUE redraws both from the objects above.
 rerun = FALSE
 if(rerun){
+  draw_fig1 <- function(){
+    layout(matrix(c(1, 1, 2, 3), nrow = 2, byrow = TRUE), heights = c(8.1, 3.3)) # phylogeny across the top, two panels below
+    par(cex = 1) # layout() shrinks text in multi-panel figures; keep it full size
 
-  layout.matrix <- matrix(c(1, 1,2,3), nrow = 2, ncol = 2) # Phylogeny takes up 3 panels (plot = 1) and the others take up a single panel. 
+    # (a) Phylogeny with the data each species has
+    plot_trait_tree(tree3, data, traits = c("ctmax", "tdt_z", "cfts"),
+                    labels = expression(CT[max], "z (TDT)", CFL), cex = 0.62,
+                    legend_names = c("CTmax", "z (TDT)", "CFL"),
+                    cols = c("#257de0", "#f47230", "#00b894"), legend_pos = "bottomleft")
+    mtext("a", side = 3, line = -1.5, adj = 0.01, font = 2, cex = 1.1)
 
-  pdf(height = 10.2, width = 8.1, file = here::here("output", "fig", "fig1.pdf"))
-  layout(mat = layout.matrix) 
-  # Plot 1
-  plot(t, type = "tidy", cex = 0.65)
+    # (b) Observed z against the model's estimate
+    par(mar = c(4.5, 4.5, 1.5, 1))
+    plot(check_z$trait ~ check_z$est, xlab = expression("Estimated"~italic(z)^TDT), ylab = expression("Observed"~italic(z)^TDT),
+         pch = 16, cex = 1.5, col = "#f47230", las = 1, bty = "l")
+    abline(a = 0, b = 1, lty = 2, col = "#666666")
+    mtext("b", side = 3, line = 0.2, adj = -0.22, font = 2, cex = 1.1)
 
-  # Plot 2
-  plot(check_z$trait ~ check_z$est, ylab = "TDT Slope (z)", xlab = "Estimated TDT Slope", pch = 16, cex = 3, cex.lab = 1.4)
-  abline(a = 0, b = 1, col = "red")
+    # (c) CTmax against fertility limit
+    plot(ctmax_m ~ cfts_m, data = data_ct_cfts, ylab = expression(CT[max]~"(°C)"), xlab = "Critical fertility limit (°C)",
+         pch = 16, cex = 1.5, col = "#191919", las = 1, bty = "l")
+    mtext("c", side = 3, line = 0.2, adj = -0.22, font = 2, cex = 1.1)
+  }
 
-  # PLot 3
-    plot(ctmax_m ~ cfts_m, data = data_ct_cfts, ylab = "Critcial Thermal Maximum (CTmax)", xlab = "Crictial Fertility Limits (CFLs)", pch = 16, cex = 3, cex.lab = 1.4)
-
+  pdf(height = 11.4, width = 8.1, file = here::here("output", "fig", "fig1.pdf"), bg = "white")
+  draw_fig1()
   dev.off()
-} else {
-  fig <- magick::image_read(here::here("output", "fig", "fig1.pdf"))
-  plot(fig)
+
+  png(height = 11.4, width = 8.1, units = "in", res = 300, file = here::here("output", "fig", "fig1.png"), bg = "white")
+  draw_fig1()
+  dev.off()
 }
+
+knitr::include_graphics(here::here("output", "fig", "fig1.png"))
 ```
 
 ## Supplementary Methods and Results – Box 1
 
 ### Quantifying Thermal Death Time Curves in eight new species of *Drosophila*
 #### Methods
-Thermal death time curves were estimated in eight species of Drosophila: *Drosophila bipectinata*, *Drosophila birchii*, *Drosophila hydei*, *Drosophila kikkawaii*, *Drosophila pseudoananassae*, *Drosophila simulans* and *Drosophila sulfurigaster*. All species were collected from the field between 2021 and 2022 by sweep netting over rotten bananas. Flies were taken back to the laboratory with isofemale lines established from field inseminated females. Mass bred populations were established by combining 20 isofemale lines together, with mass bred population sizes maintained at 20°C 12/12hr light at an approximate population size of 750 individuals. Prior to initiation of the experiment flies were placed onto laying pots and 30-40 eggs were collected into each 10-15 replicate vials to control for density. On emergence flies were maintained for 4-5 days prior to separating the sexes via CO2 anesthesia. Flies were given two days recovery prior to estimation of the thermal death time curves, with TDT curves estimated on on female flies. 
+Thermal death time curves were estimated in eight species of Drosophila: *Drosophila bipectinata*, *Drosophila birchii*, *Drosophila hydei*, *Drosophila kikkawai*, *Drosophila pseudoananassae*, *Drosophila rubida*, *Drosophila simulans* and *Drosophila sulfurigaster*. All species were collected from the field between 2021 and 2022 by sweep netting over rotten bananas. Flies were taken back to the laboratory with isofemale lines established from field inseminated females. Mass bred populations were established by combining 20 isofemale lines together, with mass bred population sizes maintained at 20°C 12/12hr light at an approximate population size of 750 individuals. Prior to initiation of the experiment flies were placed onto laying pots and 30-40 eggs were collected into each 10-15 replicate vials to control for density. On emergence flies were maintained for 4-5 days prior to separating the sexes via CO2 anesthesia. Flies were given two days recovery prior to estimation of the thermal death time curves, with TDT curves estimated on on female flies. 
 
 For each species thermal death time curves were estimated at five temperatures (35, 36, 37.5, 39 and 40°C), with 11-20 replicates per temperature. Flies were placed into a sealed 5mL glass vial and placed into a water set to one of the above temperatures. Flies were then monitored continuously and the time at which they knocked down from heat stress and ceased all movement was recorded. For two species *D. simulans* and *D. hydei* we were not able to get all the knockdown time data at 35 °C due to the length of time of the experiment. When the experiment was terminated around 50% of *D. simulans* had knockdown while not a single individual of *D. hydei* had knockdown (although flies were beginning to show signs of heat stress). After considering the data with and without this temperature (individuals not knockdown were scored as the time at which the experiment was terminated) we decided to include it. By including the data we are likely biasing towards a shallower slope but excluding the data we believe would create a stronger bias in the opposite direction.
 
