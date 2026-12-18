@@ -240,3 +240,74 @@ phylo_corrs <- function(vcv, trait1, trait2){
 
     return(r_phylo)
 }
+#' @title total_corrs
+#' @description This function calculates the correlation between two traits across species, combining the phylogenetic and residual (species-level, non-phylogenetic) covariances
+#' @param vcv A variance covariance matrix (the VCV of an MCMCglmm fit with `animal` and `units` terms)
+#' @param trait1 The first trait to be analysed
+#' @param trait2 The second trait to be analysed
+#' @return A vector containing the posterior distribution of the total correlation between the two traits
+total_corrs <- function(vcv, trait1, trait2){
+
+    # (Co)variance summed over the phylogenetic and residual levels
+    tot <- function(a, b) vcv[, paste0("trait", a, ":trait", b, ".animal")] + vcv[, paste0("trait", a, ":trait", b, ".units")]
+
+    # Calculate correlation
+    r_total <- tot(trait1, trait2) / sqrt(tot(trait1, trait1) * tot(trait2, trait2))
+
+    return(r_total)
+}
+
+#' @title loso_cv
+#' @description Leave-one-species-out cross-validation of the multivariate phylogenetic model. For each species with an observed value of `trait`, the `hold` traits of that species are set to missing, the model is refitted, and the held-out values are predicted from the values MCMCglmm imputes for them (data augmentation, stored in `$Liab` with `pl = TRUE`). The prediction therefore uses the phylogeny and the species' remaining traits, exactly as for a species that truly lacks the data.
+#' @param data A data frame with one row per species, an `animal` column matching the tree, and the response columns.
+#' @param tree The phylogeny passed to MCMCglmm as the pedigree.
+#' @param traits The response columns, in the order used in the model.
+#' @param trait The trait whose observed values define the held-out species.
+#' @param hold The traits set to missing together for a held-out species (e.g., z and static CTmax, which come from the same TDT curve).
+#' @param prior,nitt,burnin,thin Passed to MCMCglmm.
+#' @param cores Number of refits run in parallel (forked; use 1 on Windows).
+#' @return A data frame with, for each held-out species and each `hold` trait it has data for: the observed value, the posterior mean prediction and the 95% HPD prediction interval.
+loso_cv <- function(data, tree, traits, trait, hold = trait, prior, nitt, burnin, thin, cores = 1){
+
+  n    <- nrow(data)
+  form <- as.formula(paste0("cbind(", paste(traits, collapse = ", "), ") ~ -1 + trait"))
+  held <- which(!is.na(data[[trait]]))
+
+  one_fold <- function(i){
+    d <- data
+    d[i, hold] <- NA
+    set.seed(i)
+    m <- MCMCglmm::MCMCglmm(form, random = ~us(trait):animal, rcov = ~us(trait):units, pedigree = tree,
+                            family = rep("gaussian", length(traits)), prior = prior,
+                            nitt = nitt, burnin = burnin, thin = thin, pl = TRUE, verbose = FALSE, data = d)
+
+    # $Liab holds one column per data cell, trait-major: column (k - 1) * n + i is row i of trait k
+    stopifnot(ncol(m$Liab) == n * length(traits))
+    do.call(rbind, lapply(hold[!is.na(unlist(data[i, hold]))], function(h){
+      draws <- m$Liab[, (match(h, traits) - 1) * n + i]
+      hpd   <- coda::HPDinterval(coda::as.mcmc(draws))
+      data.frame(species = data$species[i], trait = h, observed = data[i, h],
+                 predicted = mean(draws), lower = hpd[1], upper = hpd[2])
+    }))
+  }
+
+  res <- parallel::mclapply(held, one_fold, mc.cores = cores)
+  failed <- vapply(res, inherits, logical(1), what = "try-error")
+  if (any(failed)) stop("Cross-validation refits failed for: ", paste(data$species[held][failed], collapse = ", "))
+  do.call(rbind, res)
+}
+
+#' @title cv_summary
+#' @description Summarises leave-one-species-out predictions for each trait: correlation between observed and predicted values (with its 95% confidence interval), root-mean-square error, the error of a no-skill baseline that predicts each species from the mean of the other species, the proportional reduction in squared error relative to that baseline, and the coverage of the 95% prediction intervals.
+#' @param cv The data frame returned by `loso_cv()` (one or several, row-bound).
+#' @return One row per trait.
+cv_summary <- function(cv){
+  do.call(rbind, lapply(split(cv, cv$trait), function(x){
+    ct   <- stats::cor.test(x$observed, x$predicted)
+    null <- (sum(x$observed) - x$observed) / (nrow(x) - 1)  # leave-one-out mean of the other species
+    mse  <- mean((x$observed - x$predicted)^2); mse0 <- mean((x$observed - null)^2)
+    data.frame(trait = x$trait[1], n = nrow(x), r = unname(ct$estimate), r_lower = ct$conf.int[1], r_upper = ct$conf.int[2],
+               rmse = sqrt(mse), rmse_null = sqrt(mse0), skill = 1 - mse / mse0,
+               coverage = mean(x$observed >= x$lower & x$observed <= x$upper))
+  }))
+}
