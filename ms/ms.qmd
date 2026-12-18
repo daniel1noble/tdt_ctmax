@@ -9,6 +9,8 @@ format:
     documentclass: report
     margin-left: 30mm
     margin-right: 30mm
+    margin-top: 25mm
+    margin-bottom: 25mm
 editor_options: 
   chunk_output_type: console
 execute:
@@ -72,7 +74,7 @@ knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE, tidy = TRU
                   mutate(ctmax = ifelse(is.nan(ctmax_pnas), ctmax_parratt, ctmax_pnas),
                      ctmax_src = case_when(!is.nan(ctmax_pnas) ~ "PNAS", !is.nan(ctmax_parratt) ~ "Parratt"),
                          across(c(ctmax, cfts, tdt_z), ~ ifelse(is.nan(.x), NA, .x))) %>%
-                  select(species, ctmax, cfts, tdt_z, ctmax_src)
+                  dplyr::select(species, ctmax, cfts, tdt_z, ctmax_src)
 
 # TDT curves from raw knockdown times (minutes, females): the 8 species measured for this study (Supplementary Materials) and the 11 species of Jorgensen et al. (2019; Dryad doi:10.5061/dryad.840j728). Each fit gives z and the static CTmax for a 1-h exposure (ctmax_1h), so both come from the same line. Jorgensen's rows with Pot.mean = "N" report the median knockdown time of a vial where not every fly knocked down; they are kept because they carry the cool, long-exposure end of each curve.
   new_spp <- c(bip = "D.bipectinata", bir = "D.birchii", hydei = "D.hydei", kik = "D.kikkawai",
@@ -83,7 +85,7 @@ knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE, tidy = TRU
   jorg_spp <- c(Buz = "D.buzzatii", Equ = "D.equinoxialis", Imm = "D.immigrans", Mel = "D.melanogaster", Mer = "D.mercatorum", Moj = "D.mojavensis",
                 Mon = "D.montana", Ruf = "D.rufa", Sub = "D.subobscura", Suz = "D.suzukii", Vir = "D.virilis")
   tdt_jorg <- read_excel(here::here("data", "Jorgensen_Drosophila_heat_tolerance_static_assays.xlsx"), skip = 9) %>%
-              select(Species:Pot.mean) %>% filter(Species %in% names(jorg_spp)) %>%
+              dplyr::select(Species:Pot.mean) %>% filter(Species %in% names(jorg_spp)) %>%
               transmute(species = unname(jorg_spp[Species]), t_coma = as.numeric(KDTime), assay_temp = as.numeric(Temp), source = "Jorgensen")
 
   tdt_fits <- bind_rows(tdt_new, tdt_jorg) %>% split(.$species) %>%
@@ -96,9 +98,9 @@ knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE, tidy = TRU
             all(abs(tdt_fits$z - z_file)[tdt_fits$source == "Jorgensen"] < 0.2))
 
 # z and ctmax_1h from the fits replace the file's z (which also adds D. rubida); D. pseudoobscura keeps its file z and has no ctmax_1h
-  data <- data %>% full_join(select(tdt_fits, species, z_fit = z, ctmax_1h), by = "species") %>%
+  data <- data %>% full_join(dplyr::select(tdt_fits, species, z_fit = z, ctmax_1h), by = "species") %>%
                    mutate(tdt_z = ifelse(is.na(z_fit), tdt_z, z_fit)) %>%
-                   select(-z_fit) %>% arrange(species) %>% data.frame()
+                   dplyr::select(-z_fit) %>% arrange(species) %>% data.frame()
 
 # Number of species we have data for
   n_spp_obtained <- nrow(data)
@@ -213,7 +215,7 @@ ctmax_blups <- extract_blups(sol, trait ="ctmax")
    cfts <- cfts_blups[["phy"]] + sol[, "traitcfts"]
    ct1h <- ct1h_blups[["phy"]] + sol[, "traitctmax_1h"]
 
-# Have a look at how well the model gets the actual data correct.
+# In-sample fit check only: each observed species' estimate is informed by its own data. Predictive accuracy comes from the cross-validation in the `cv` chunk.
     check_z <- predict_accuracy(data, z, trait = tdt_z)
 check_ctmax <- predict_accuracy(data, ctmax, trait = ctmax)
  check_cfls <- predict_accuracy(data, cfts, trait = cfts)
@@ -283,6 +285,33 @@ check_ctmax <- predict_accuracy(data, ctmax, trait = ctmax)
    posterior.mode(phylocor_ct1h_cfls);  HPDinterval(phylocor_ct1h_cfls)
    posterior.mode(phylocor_ct1h_tdt);   HPDinterval(phylocor_ct1h_tdt)
 
+# Correlation between CTmax and CFLs across species, combining phylogenetic and residual (species-level) covariance
+  totcor_ctmax_cfls <- total_corrs(vcv, trait1 = "ctmax", trait2 = "cfts")
+   posterior.mode(totcor_ctmax_cfls); HPDinterval(totcor_ctmax_cfls)
+
+```
+
+```{r, cv}
+#| label: cv
+#| include: false
+# Leave-one-species-out cross-validation (LOSO). For each species with data for a trait, that trait is set to missing, the model is refitted and the species' value is predicted from the value the model imputes for it (posterior mean and 95% HPD prediction interval), using the phylogeny and the species' other traits. z and static CTmax come from the same TDT curve, so they are held out together. The refits keep the main model's structure and priors but use shorter chains (100,000 iterations after a 3,000 burn-in, thinned to 2,000 samples), which is ample for predictions. 175 refits take ~25 min on 9 cores.
+rerun_cv = FALSE
+if(rerun_cv){
+  cv_args <- list(data = data %>% mutate(animal = phylo), tree = tree3, traits = c("ctmax", "cfts", "tdt_z", "ctmax_1h"),
+                  prior = list(R = list(V = diag(4), nu = 1.002), G = list(G1 = list(V = diag(4), nu = 1.002))),
+                  nitt = 103000, burnin = 3000, thin = 50, cores = parallel::detectCores() - 1)
+  cv <- rbind(do.call(loso_cv, c(cv_args, list(trait = "ctmax"))),
+              do.call(loso_cv, c(cv_args, list(trait = "cfts"))),
+              do.call(loso_cv, c(cv_args, list(trait = "tdt_z", hold = c("tdt_z", "ctmax_1h")))))
+  dir.create(here::here("output", "cv"), showWarnings = FALSE)
+  saveRDS(cv, here::here("output", "cv", "loso_cv.rds"))
+} else {
+  cv <- readRDS(here::here("output", "cv", "loso_cv.rds"))
+}
+
+# Accuracy of the cross-validated predictions, by trait (rows named by trait)
+  cv_sum <- cv_summary(cv)
+  cv_z   <- cv[cv$trait == "tdt_z", ] # Figure 1b
 ```
 
 ```{r, posteriorsz}
@@ -299,15 +328,15 @@ Phylogenetic comparative approaches could be leveraged to help fill these knowle
 
 #### Application of Multivariate Phylogenetic Comparative Approaches using Thermal Tolerance Measures: A case study using *Drosophilids*
 
-Here we use powerful multivariate hierachical models (i.e., multi-response models) that are capable of dealing with missing data, and provide a means by which multiple physiological thermal tolerance measures can be modelled simultaneously [@Pottier2023; @Noble2021]. When used in conjunction with an understanding of the phylogenetic relationships among species and/or populations, such modelling approaches can provide informed estimates for species missing data and explicitly estimate the covariance between tolerance measures while accounting for their uncertainty. 
+Here we use multivariate hierachical models (i.e., multi-response models) that are capable of dealing with missing data, and provide a means by which multiple physiological thermal tolerance measures can be modelled simultaneously [@Pottier2023; @Noble2021]. When used in conjunction with an understanding of the phylogenetic relationships among species, such modelling approaches can provide informed estimates for species missing data and explicitly estimate the covariance between tolerance measures while accounting for their uncertainty. 
 
-We integrated dynamic lethal limits ($CT_{max}$, measured in ramping assays) collected by Heerwaarden & Sgrò @Heerwaarden2021, Kellerman *et al* @Kellerman2012 and Parratt *et al* @Parratt2021 <!-- CHECK (Claude, 2026-12-18): CTmax now comes from the rows labelled "van heerwaarden PNAS" in drosi_data.csv and, for species without those, from Parratt et al. 2021. Rows from van Heerwaarden & Sgrò 2021 (Nature Communications, chronic exposure) are no longer used. Confirm which paper(s) the "van heerwaarden PNAS" values come from, and whether @Heerwaarden2021 still belongs here. --> with static lethal limit measures from TDT curves [i.e., slope ($z^{TDT}$) and the static $CT_{max}$ for a 1-h exposure ($CT_{max,1h}^{TDT}$)] estimated by Jorgensen *et al* @Jorgensen2019 and Rezende *et al* @Rezende2014. We also collected data to estimate TDT curve parameters for eight additonal species following protocols outlined in Jorgensen *et al* @Orsted2022 and Rezende *et al* @Rezende2014 (See *Supplementary Materials*). For these eight species and the `r sum(tdt_fits$source == "Jorgensen")` species of Jorgensen *et al* @Jorgensen2019 we fitted each TDT curve to the raw knockdown times (linear regression of log~10~ knockdown time on assay temperature), so that $z^{TDT}$ and $CT_{max,1h}^{TDT}$ come from the same curve. We standardised static $CT_{max}$ to a 1-h exposure because it lies near the centre of the assay times, where its estimate is least correlated with that of $z^{TDT}$. Critical fertility limits for *Drosophilids* after acute heat exposure were compiled from @Parratt2021; fertility limits after chronic exposure [@Heerwaarden2021] measure a different trait and were not included. These data were integrated with data on lethal limits at the species-level. Overall, we obtained data for `r n_spp_obtained` species, `r num_spp[["species"]]` of which were in the phylogeny and analysed ($N_{CT_{max}}$ = `r num_spp[["ctmax"]]` species; $N_{CT_{max,1h}^{TDT}}$ = `r num_spp[["ctmax_1h"]]` species; $N_{z^{TDT}}$ = `r num_spp[["tdt_z"]]` species and $N_{CFLs}$ = `r num_spp[["cfls"]]` species). Each species contributed one row of data. Where a species' $CT_{max}$ had been measured in more than one study, we used a single estimate rather than averaging across protocols, taking the estimate of @Parratt2021 only for the `r num_spp[["ctmax_parratt"]]` species with no other $CT_{max}$. We then fit the following model in R (vers. `r paste0(R.Version()$major, ".", R.Version()$minor)`)[@R2023] with the package *MCMCglmm* (vers. `r utils::packageVersion("MCMCglmm")`), which uses data augmentation during model fittng to estimate missing data [@Hadfield2010]:
+We integrated dynamic lethal limits ($CT_{max}$, measured in ramping assays) collected by Heerwaarden & Sgrò @Heerwaarden2021, Kellerman *et al* @Kellerman2012 and Parratt *et al* @Parratt2021 <!-- CHECK (Claude, 2026-12-18): CTmax now comes from the rows labelled "van heerwaarden PNAS" in drosi_data.csv and, for species without those, from Parratt et al. 2021. Rows from van Heerwaarden & Sgrò 2021 (Nature Communications, chronic exposure) are no longer used. Confirm which paper(s) the "van heerwaarden PNAS" values come from, and whether @Heerwaarden2021 still belongs here. --> with static lethal limit measures from TDT curves [i.e., slope ($z^{TDT}$) and the static $CT_{max}$ for a 1-h exposure ($CT_{max,1h}^{TDT}$)] estimated by Jorgensen *et al* @Jorgensen2019 and Rezende *et al* @Rezende2014. We also collected data to estimate TDT curve parameters for eight additonal species following protocols outlined in Jorgensen *et al* @Orsted2022 and Rezende *et al* @Rezende2014 (See *Supplementary Materials*). For these eight species and the `r sum(tdt_fits$source == "Jorgensen")` species of Jorgensen *et al* @Jorgensen2019 we fitted each TDT curve to the raw knockdown times (linear regression of log~10~ knockdown time on assay temperature), so that $z^{TDT}$ and $CT_{max,1h}^{TDT}$ come from the same curve. We standardised static $CT_{max}$ to a 1-h exposure because it lies near the centre of the assay times, where its estimate is least correlated with that of $z^{TDT}$. Critical fertility limits for *Drosophilids* after acute heat exposure were compiled from Parratt *et al* @Parratt2021; fertility limits after chronic exposure (Heerwaarden & Sgrò @Heerwaarden2021) measure a different trait and were not included. These data were integrated with data on lethal limits at the species-level. Overall, we obtained data for `r n_spp_obtained` species, `r num_spp[["species"]]` of which were in the phylogeny and analysed ($N_{CT_{max}}$ = `r num_spp[["ctmax"]]` species; $N_{CT_{max,1h}^{TDT}}$ = `r num_spp[["ctmax_1h"]]` species; $N_{z^{TDT}}$ = `r num_spp[["tdt_z"]]` species and $N_{CFLs}$ = `r num_spp[["cfls"]]` species). Each species contributed one row of data. Where a species' $CT_{max}$ had been measured in more than one study, we used a single estimate rather than averaging across protocols, taking the estimate of Parratt *et al* @Parratt2021 only for the `r num_spp[["ctmax_parratt"]]` species with no other $CT_{max}$. We then fit the following model in R (vers. `r paste0(R.Version()$major, ".", R.Version()$minor)`)[@R2023] with the package *MCMCglmm* (vers. `r utils::packageVersion("MCMCglmm")`), which uses data augmentation during model fittng to estimate missing data [@Hadfield2010]:
 
 $$
 \begin{bmatrix}
- CT_{max} \\
- CT_{max,1h}^{TDT} \\
- z^{TDT} \\
+ CT_{max} \\[3pt]
+ CT_{max,1h}^{TDT} \\[3pt]
+ z^{TDT} \\[3pt]
  CFLs
 \end{bmatrix} = u + p_{k} + e_{k}
 $$
@@ -324,25 +353,25 @@ where $u$ is the overall mean (intercept) for each trait; $p_{k}$ is the phyloge
 
 ##### Evolutionary signatures of thermal tolerance in *Drosophilids*
 
-Models including phylogeny were better supported than models without phylogeny ($\Delta DIC$ = `r mcmcglmm_model_z_trans_nophylo$DIC - mcmcglmm_model_z_trans$DIC`), with all traits exhibiting a moderate to strong phylogenetic signal indicating evolutionary conservatism in heat tolerance (Phylogenetic $H^2$: $CT_{max}$ – `r posterior.mode(h2_ctmax)`, 95% CI: `r HPDinterval(h2_ctmax)[,"lower"]` to `r HPDinterval(h2_ctmax)[,"upper"]`; $z^{TDT}$ – `r posterior.mode(h2_z)`, 95% CI: `r HPDinterval(h2_z)[,"lower"]` to `r HPDinterval(h2_z)[,"upper"]`; CFLs – `r posterior.mode(h2_cfls)`, 95% CI: `r HPDinterval(h2_cfls)[,"lower"]` to `r HPDinterval(h2_cfls)[,"upper"]`; $CT_{max,1h}^{TDT}$ – `r posterior.mode(h2_ct1h)`, 95% CI: `r HPDinterval(h2_ct1h)[,"lower"]` to `r HPDinterval(h2_ct1h)[,"upper"]`). <!-- CHECK (Claude, 2026-12-18): numbers changed with the one-row-per-species, four-trait refit; confirm "all traits exhibiting a moderate to strong phylogenetic signal" still holds for each interval. --> 
+Models including phylogeny were better supported than models without phylogeny ($\Delta DIC$ = `r mcmcglmm_model_z_trans_nophylo$DIC - mcmcglmm_model_z_trans$DIC`). Dynamic and static $CT_{max}$ and $z^{TDT}$ exhibited moderate to strong phylogenetic signal, indicating evolutionary conservatism in heat tolerance, whereas phylogenetic signal in CFLs was weaker and highly uncertain (Phylogenetic $H^2$: $CT_{max}$ – `r posterior.mode(h2_ctmax)`, 95% credible interval [CrI]: `r HPDinterval(h2_ctmax)[,"lower"]` to `r HPDinterval(h2_ctmax)[,"upper"]`; $CT_{max,1h}^{TDT}$ – `r posterior.mode(h2_ct1h)`, 95% CrI: `r HPDinterval(h2_ct1h)[,"lower"]` to `r HPDinterval(h2_ct1h)[,"upper"]`; $z^{TDT}$ – `r posterior.mode(h2_z)`, 95% CrI: `r HPDinterval(h2_z)[,"lower"]` to `r HPDinterval(h2_z)[,"upper"]`; CFLs – `r posterior.mode(h2_cfls)`, 95% CrI: `r HPDinterval(h2_cfls)[,"lower"]` to `r HPDinterval(h2_cfls)[,"upper"]`).
 
 ##### Evolutionary relationships can help understand thermal tolerance in species lacking data
 The model predicted known data reasonably well for most traits (correlation between known values and values estimated from the model: $z^{TDT}$ – `r cor.test(check_z$trait, check_z$est)$estimate`, 95% CI: `r cor.test(check_z$trait, check_z$est)$conf.int[1]` to `r cor.test(check_z$trait, check_z$est)$conf.int[2]`, p < 0.001, @fig-treesub; $CT_{max}$ – `r cor.test(check_ctmax$trait, check_ctmax$est)$estimate`, 95% CI: `r cor.test(check_ctmax$trait, check_ctmax$est)$conf.int[1]` to `r cor.test(check_ctmax$trait, check_ctmax$est)$conf.int[2]`, p < 0.001; CFLs – `r cor.test(check_cfls$trait, check_cfls$est)$estimate`, 95% CI: `r cor.test(check_cfls$trait, check_cfls$est)$conf.int[1]` to `r cor.test(check_cfls$trait, check_cfls$est)$conf.int[2]`, p < 0.001), suggesting that even this basic model could be used to provide sensible quantitative measures for *Drosophila* species without heat tolerance estimates. While modelling approaches such as these are not a replacement for actual empirical data, they could be used to provide informed judgements on thermal tolerance in the absence of such information, but should be tested (using cross-validation) and refined when necessary.
 
-##### Dynamic lethal limits are evolutionarily correlated with sub-lethal limits in *Drosophilids*
-<!-- CHECK (Claude, 2026-12-18): this heading and the paragraph below were written for the 2023 row-level model. After the refit the CTmax–CFL interval may include zero; reread against the numbers before keeping "reasonably strong" and "strongly coincide". -->
-Interestingly, there was a reasonably strong phylogenetic correlation between $CT_{max}$ and critical fertility limits in *Drosophilids* (r = `r posterior.mode(phylocor_ctmax_cfls)`, 95% CI: `r HPDinterval(phylocor_ctmax_cfls)[,"lower"]` to `r HPDinterval(phylocor_ctmax_cfls)[,"upper"]`, @fig-treesub), but not between $CT_{max}$, CFLs and the slope from TDT curves (cor($CT_{max}$, $z^{TDT}$) = `r posterior.mode(phylocor_ctmax_tdt)`, 95% CI: `r HPDinterval(phylocor_ctmax_tdt)[,"lower"]` to `r HPDinterval(phylocor_ctmax_tdt)[,"upper"]`; cor(CFLs, $z^{TDT}$) = `r posterior.mode(phylocor_tdt_cfls)`, 95% CI: `r HPDinterval(phylocor_tdt_cfls)[,"lower"]` to `r HPDinterval(phylocor_tdt_cfls)[,"upper"]`). The phylogenetic correlation between dynamic and static $CT_{max}$ was r = `r posterior.mode(phylocor_ctmax_ct1h)` (95% CI: `r HPDinterval(phylocor_ctmax_ct1h)[,"lower"]` to `r HPDinterval(phylocor_ctmax_ct1h)[,"upper"]`); static $CT_{max}$ correlated with CFLs at r = `r posterior.mode(phylocor_ct1h_cfls)` (95% CI: `r HPDinterval(phylocor_ct1h_cfls)[,"lower"]` to `r HPDinterval(phylocor_ct1h_cfls)[,"upper"]`) and with $z^{TDT}$ at r = `r posterior.mode(phylocor_ct1h_tdt)` (95% CI: `r HPDinterval(phylocor_ct1h_tdt)[,"lower"]` to `r HPDinterval(phylocor_ct1h_tdt)[,"upper"]`). These results suggest that sub-lethal measures, such as CFLs strongly coincide with a species' upper lethal limit. It would be interesting to understand if this is a general phenomena across more taxonomic groups. 
+##### Dynamic and static lethal limits are evolutionarily correlated in *Drosophilids*
+
+Dynamic and static $CT_{max}$ were strongly phylogenetically correlated (r = `r posterior.mode(phylocor_ctmax_ct1h)`, 95% CrI: `r HPDinterval(phylocor_ctmax_ct1h)[,"lower"]` to `r HPDinterval(phylocor_ctmax_ct1h)[,"upper"]`). The phylogenetic correlation between $CT_{max}$ and critical fertility limits was positive but highly uncertain (r = `r posterior.mode(phylocor_ctmax_cfls)`, 95% CrI: `r HPDinterval(phylocor_ctmax_cfls)[,"lower"]` to `r HPDinterval(phylocor_ctmax_cfls)[,"upper"]`), although the two were modestly positively correlated across species once phylogenetic and species-specific (residual) covariation were combined (r = `r posterior.mode(totcor_ctmax_cfls)`, 95% CrI: `r HPDinterval(totcor_ctmax_cfls)[,"lower"]` to `r HPDinterval(totcor_ctmax_cfls)[,"upper"]`, @fig-treesub). Static $CT_{max}$ showed a similarly uncertain phylogenetic correlation with CFLs (r = `r posterior.mode(phylocor_ct1h_cfls)`, 95% CrI: `r HPDinterval(phylocor_ct1h_cfls)[,"lower"]` to `r HPDinterval(phylocor_ct1h_cfls)[,"upper"]`). There was no clear phylogenetic correlation between $z^{TDT}$ and either lethal or sub-lethal limits (cor($CT_{max}$, $z^{TDT}$) = `r posterior.mode(phylocor_ctmax_tdt)`, 95% CrI: `r HPDinterval(phylocor_ctmax_tdt)[,"lower"]` to `r HPDinterval(phylocor_ctmax_tdt)[,"upper"]`; cor($CT_{max,1h}^{TDT}$, $z^{TDT}$) = `r posterior.mode(phylocor_ct1h_tdt)`, 95% CrI: `r HPDinterval(phylocor_ct1h_tdt)[,"lower"]` to `r HPDinterval(phylocor_ct1h_tdt)[,"upper"]`; cor(CFLs, $z^{TDT}$) = `r posterior.mode(phylocor_tdt_cfls)`, 95% CrI: `r HPDinterval(phylocor_tdt_cfls)[,"lower"]` to `r HPDinterval(phylocor_tdt_cfls)[,"upper"]`). These results suggest that sub-lethal measures, such as CFLs, may track a species' upper lethal limit, but data on more species are needed to resolve whether this reflects shared evolutionary history. It would be interesting to understand if this is a general phenomenon across more taxonomic groups. 
 
 ```{r, fig1-caption}
 #| include: false
 # Figure 1 caption, built here because its numbers come from the data
-fig1_cap <- paste0("(a) Phylogenetic relationships among the ", num_spp[['species']], " *Drosophila* species analysed. Rings show each species' value for, from the inside out, dynamic $CT_{max}$ (ramping assays), static $CT_{max}$ for a 1-h exposure (from TDT curves), critical fertility limit (CFL) and $z^{TDT}$; darker shades are higher values within each trait, and empty tiles are species without data, which the model imputes. (b) Observed $z^{TDT}$ against the model's phylogenetic estimate (posterior median and 95% credible interval) for the ", nrow(check_z), " species with data; dashed line, 1:1. (c) Dynamic $CT_{max}$ against CFL for the ", sum(!is.na(data$ctmax) & !is.na(data$cfts)), " species with both.")
+fig1_cap <- paste0("(a) Phylogenetic relationships among the ", num_spp[['species']], " *Drosophila* species analysed. Rings show each species' value for, from the inside out, dynamic $CT_{max}$ (ramping assays), static $CT_{max}$ for a 1-h exposure (from TDT curves), critical fertility limit (CFL) and $z^{TDT}$; darker shades are higher values within each trait, and empty tiles are species without data, which the model imputes. (b) Observed $z^{TDT}$ against its leave-one-species-out prediction for the ", nrow(cv_z), " species with data: each species' $z^{TDT}$ and static $CT_{max}$ were hidden, the model refitted, and $z^{TDT}$ predicted from the phylogeny and the species' remaining traits (posterior mean and 95% prediction interval); dashed line, 1:1. (c) Dynamic $CT_{max}$ against CFL for the ", sum(!is.na(data$ctmax) & !is.na(data$cfts)), " species with both.")
 ```
 
 ```{r, fig-treesub}
 #| label: fig-treesub
 #| fig-cap: !expr fig1_cap
-#| out-width: "6.5in"
+#| out-width: "85%"
 #| echo: false
 #| message: false
 
@@ -366,13 +395,13 @@ if(rerun){
     mtext("a", side = 3, line = -1.5, adj = 0.01, font = 2, cex = 1.1)
     trait_tree_key(tree_key)
 
-    # (b) Observed z against the model's estimate
+    # (b) Observed z against its leave-one-species-out prediction (z and static CTmax hidden, model refitted)
     par(mar = c(4.5, 4.5, 2, 1))
-    plot(trait ~ est, data = check_z, type = "n", xlim = range(c(check_z$lower, check_z$upper)),
-         xlab = expression("Estimated"~italic(z)^TDT), ylab = expression("Observed"~italic(z)^TDT), las = 1, bty = "l")
+    plot(observed ~ predicted, data = cv_z, type = "n", xlim = range(c(cv_z$lower, cv_z$upper)),
+         xlab = expression("Predicted"~italic(z)^TDT~"(cross-validated)"), ylab = expression("Observed"~italic(z)^TDT), las = 1, bty = "l")
     abline(a = 0, b = 1, lty = 2, col = "#666666")
-    segments(check_z$lower, check_z$trait, check_z$upper, check_z$trait, col = "#f47230", lwd = 1.2) # 95% credible interval
-    points(check_z$est, check_z$trait, pch = 21, bg = "#f47230", col = "white", lwd = 1, cex = 1.5)  # posterior median
+    segments(cv_z$lower, cv_z$observed, cv_z$upper, cv_z$observed, col = "#f47230", lwd = 1.2) # 95% prediction interval
+    points(cv_z$predicted, cv_z$observed, pch = 21, bg = "#f47230", col = "white", lwd = 1, cex = 1.5) # posterior mean
     mtext("b", side = 3, line = 0.6, adj = -0.08, font = 2, cex = 1.1)
 
     # (c) CTmax against fertility limit
@@ -434,7 +463,7 @@ We analysed the thermal death time curves for 8 new species of *Drosophila* usin
   
 # Fecet wrap doesn't seem to want to work
   par(mfrow=c(2,4))
-  invisible(lapply(tdt, function(x) plot(log10(x$t_coma) ~ x$assay_temp,  main= unique(x$group), xlab = "Temperature", ylab = "log 10 Coma Time", pch = 16, col = "black")))
+  invisible(lapply(tdt, function(x) plot(log10(x$t_coma) ~ x$assay_temp,  main = bquote(italic(.(sub("^D\\.", "D. ", new_spp[[unique(x$group)]])))), xlab = "Temperature", ylab = "log 10 Coma Time", pch = 16, col = "black")))
 ```
 
 ```{r, tbl-1}
@@ -442,7 +471,12 @@ We analysed the thermal death time curves for 8 new species of *Drosophila* usin
 #| tbl-cap: Estimated parameters for each of the 8 new species. 
 labels <- c("Species", "Slope (z)", "CTmax, 1 h (°C)")
 
+txt$.id <- sub("^D\\.", "D. ", txt$.id)
+
 flextable(txt) %>% 
+    colformat_double(j = 2, digits = 2) %>% 
+    colformat_double(j = 3, digits = 1) %>% 
+    italic(j = 1, part = "body") %>% 
     align(align = "center", part = "all") %>% 
     font(fontname="Times", part = "body") %>% 
     font(fontname="Times", part = "header")  %>%  

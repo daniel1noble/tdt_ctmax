@@ -40,7 +40,7 @@ You are a **thermal physiologist and phylogenetic-comparative statistician** (MC
 ```
 ms/ms.qmd               Box 1 + supplement (the analysis lives here, in chunks)
 ms/ms.docx              rendered for collaborators (2023 render)
-R/func.R                helpers: tree_checks, tdt_calc, extract_blups, predict_accuracy, plot_trait_tree, phylo_corrs
+R/func.R                helpers: tree_checks, tdt_calc, extract_blups, predict_accuracy, plot_trait_tree, trait_tree_key, phylo_corrs, total_corrs
 R/damage repair models.Rmd  Pieter's damage/repair landscape exploration; inputs (ectotherm.csv, weed*.csv) NOT in repo
 R/Colinet.R             scratch TDT calc for two Colinet curves
 R/Analyses_CTmax_z.R    third-party cross-taxon CTmax–z plotting script; not used by ms
@@ -68,11 +68,12 @@ This predates the house compendium layout (`output/models`, `notes/`, `renv.lock
 
 ## 4. Rendering and models
 
-- **Render:** `quarto render ms/ms.qmd --to docx` (Word via `bib/template.docx`); PDF is also configured. Inspect the output, not just the exit code.
+- **Render:** `quarto render ms/ms.qmd` writes `ms/ms.docx` (Word via `bib/template.docx`) and `ms/ms.pdf` (xelatex, MacTeX) in ~1 min. Inspect the output, not just the exit code: extract the docx text (`pandoc ms/ms.docx -t plain`) and look at the PDF pages. Figure 1 is printed at 85% width so image + caption fit one page in both formats (the PDF has explicit 25 mm top/bottom margins; LaTeX's default text height was too short).
 - **Fits are cached.** `rerun = FALSE` in the `models` chunk reads `output/model/mv4_species*.rds`. Refitting = three 300k-iteration fits, a few minutes each (2026-12-18); still get Daniel's go-ahead, and save under new names rather than overwrite. Figure 1 (`fig1.pdf` + `fig1.png`) is likewise only redrawn with `rerun = TRUE` in `fig-treesub` — redraw it whenever its inputs change, or the render shows a stale figure. The render includes `fig1.png` directly (magick can't read PDFs here: no ghostscript/pdftools).
-- **Checking numbers without a render:** `knitr::purl()` the ms (copied to `.Rmd`), swap the `p_load` line for `library()` calls, stop before the `tbl-1` chunk (flextable), source it from the repo root, then evaluate each inline `` `r ...` `` expression.
+- **Checking numbers without a render:** `knitr::purl()` the ms (copied to `.Rmd`), source it from the repo root, then evaluate each inline `` `r ...` `` expression. Keep the real `p_load` line — a reduced `library()` list once hid a masking bug that broke the render (2026-12-18).
 - **A clean checkout cannot render**: `output/` is gitignored, so the fits and Figure 1 exist only on Dropbox.
-- **Packages:** R 4.6.2 / Quarto 1.7 locally. The setup chunk's `pacman::p_load()` would **install** missing packages (as of 2026-12-18 seven are missing: metafor, flextable, ggtree (Bioconductor), viridis, latex2exp, orchaRd, multcomp; only flextable is actually used, in `tbl-1`) — flag before rendering. The setup chunk also runs `rm(list = ls())`.
+- **Packages:** R 4.6.2 / Quarto 1.7 locally; all packages the ms uses are installed (2026-12-18). No CRAN mirror is set (`repos = @CRAN@`), so `p_load` cannot install anything during a render — install with `repos = "https://cloud.r-project.org"`. `ggtree` (Bioconductor) is not installed and not used; `p_load` only warns. The setup chunk runs `rm(list = ls())`.
+- **Masking:** `p_load` attaches `multcomp` → `MASS`, whose `select()` hides dplyr's. Write `dplyr::select()` in the ms.
 - HTML renders (notes, reports) must set `embed-resources: true`.
 - **Project root:** there is no `.Rproj` (removed 2026-12-18); `here::here()` finds the root through `.git`, so run code from inside the repo.
 
@@ -93,7 +94,7 @@ Earlier fixes (2026-12-18): species counts in the text (were miscounted); `extra
 
 **Figure 1** (`fig-treesub`, 8.1 × 11.2 in, fills a Word page at 6.5 in wide): (a) circular tree (`plot_trait_tree(..., legend_pos = "none")`), one ring per trait (inside out: dynamic CTmax, static CTmax 1 h, CFL, z), each shaded light→dark by value in its own hue (blue, amber, aqua, orange — validated as adjacent pairs), empty tiles = no data; its key is drawn in a strip below by `trait_tree_key()`; (b) observed vs estimated z, posterior medians with 95% credible intervals; (c) dynamic CTmax vs CFL. Daniel's requests: large tip labels, ring label "z (TDT)" (plotmath superscripts render badly at that size), no legend title, uncertainty shown on estimates.
 
-**Still open** (`<!-- CHECK -->` comments in the ms): which paper(s) the "van heerwaarden PNAS" CTmax rows come from, and whether `@Heerwaarden2021` still belongs in the CTmax citation; the Results prose (H² "moderate to strong", the CTmax–CFL "reasonably strong" correlation and its heading) was written for the 2023 model and needs rereading against the refitted numbers; the source of *D. pseudoobscura*'s z.
+**Still open:** which paper(s) the "van heerwaarden PNAS" CTmax rows come from, and whether `@Heerwaarden2021` still belongs in the CTmax citation (the one `<!-- CHECK -->` comment left in the ms); the source of *D. pseudoobscura*'s z. The Results wording was revised with Daniel on 2026-12-18 to match the refitted intervals (the dynamic–static CTmax correlation leads; the CTmax–CFL phylogenetic correlation is described as uncertain, with the total correlation from `total_corrs()` alongside).
 
 ## 6. Open reviewer concerns — raise, don't resolve silently
 
@@ -106,7 +107,7 @@ Mark as **[DECISION NEEDED]** and bring to Daniel:
 - **Measurement error unused.** `ctmax_se` is in the data but not passed as `mev`.
 - **Like-for-like measurands.** TDT data are knockdown times in minutes on females for both the new species and Jørgensen's (checked 2026-12-18). Still unchecked: the sex and ramp rate behind the "van heerwaarden PNAS" CTmax versus Parratt's (males, 0.1 °C/min per their preprint) — a likely reason the two sources agree poorly (r = 0.19).
 - **Censoring.** Flies not knocked down at 35 °C (*D. simulans*, *D. hydei*) were scored at the termination time — that biases z. A censored time-to-event fit would handle it.
-- **Interval language.** The ms labels HPD intervals "95% CI"; use credible intervals.
+- **Interval language.** Bayesian intervals are "95% CrI" (HPD); the prediction-accuracy correlations use `cor.test()`, so their "95% CI" are genuine confidence intervals — keep the distinction.
 
 ## 7. Working conventions
 
