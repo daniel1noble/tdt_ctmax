@@ -40,7 +40,7 @@ You are a **thermal physiologist and phylogenetic-comparative statistician** (MC
 ```
 ms/ms.qmd               Box 1 + supplement (the analysis lives here, in chunks)
 ms/ms.docx              rendered for collaborators (2023 render)
-R/func.R                helpers: tree_checks, tdt_calc, extract_blups, predict_accuracy, plot_trait_tree, trait_tree_key, phylo_corrs, total_corrs
+R/func.R                helpers: tree_checks, tdt_calc, extract_blups, predict_accuracy, plot_trait_tree, trait_tree_key, phylo_corrs, total_corrs, loso_cv, cv_summary
 R/damage repair models.Rmd  Pieter's damage/repair landscape exploration; inputs (ectotherm.csv, weed*.csv) NOT in repo
 R/Colinet.R             scratch TDT calc for two Colinet curves
 R/Analyses_CTmax_z.R    third-party cross-taxon CTmax–z plotting script; not used by ms
@@ -61,6 +61,7 @@ output/                 GITIGNORED, Dropbox only:
   model/mv4_species*.rds  the 3 current fits (four traits, one row per species, 2026-12-18)
   model/mv_species*.rds   intermediate three-trait fits from the same day — superseded, deletable on Daniel's OK
   model/mcmcglmm_model*   superseded 2023 row-level fits (~1.3 GB) — kept until Daniel says otherwise
+  cv/loso_cv.rds          leave-one-species-out predictions (175 refits; `cv` chunk)
   fig/fig1.pdf, fig1.png  Figure 1 (PDF for submission, PNG for the Word render); fig/archive/ = superseded versions
 ```
 
@@ -70,6 +71,7 @@ This predates the house compendium layout (`output/models`, `notes/`, `renv.lock
 
 - **Render:** `quarto render ms/ms.qmd` writes `ms/ms.docx` (Word via `bib/template.docx`) and `ms/ms.pdf` (xelatex, MacTeX) in ~1 min. Inspect the output, not just the exit code: extract the docx text (`pandoc ms/ms.docx -t plain`) and look at the PDF pages. Figure 1 is printed at 85% width so image + caption fit one page in both formats (the PDF has explicit 25 mm top/bottom margins; LaTeX's default text height was too short).
 - **Fits are cached.** `rerun = FALSE` in the `models` chunk reads `output/model/mv4_species*.rds`. Refitting = three 300k-iteration fits, a few minutes each (2026-12-18); still get Daniel's go-ahead, and save under new names rather than overwrite. Figure 1 (`fig1.pdf` + `fig1.png`) is likewise only redrawn with `rerun = TRUE` in `fig-treesub` — redraw it whenever its inputs change, or the render shows a stale figure. The render includes `fig1.png` directly (magick can't read PDFs here: no ghostscript/pdftools).
+- **Cross-validation is cached.** `rerun_cv = FALSE` in the `cv` chunk reads `output/cv/loso_cv.rds`. A rerun is 175 refits (~25 min on 9 cores, forked with `mclapply`); redo it after any change to the data or the model.
 - **Checking numbers without a render:** `knitr::purl()` the ms (copied to `.Rmd`), source it from the repo root, then evaluate each inline `` `r ...` `` expression. Keep the real `p_load` line — a reduced `library()` list once hid a masking bug that broke the render (2026-12-18).
 - **A clean checkout cannot render**: `output/` is gitignored, so the fits and Figure 1 exist only on Dropbox.
 - **Packages:** R 4.6.2 / Quarto 1.7 locally; all packages the ms uses are installed (2026-12-18). No CRAN mirror is set (`repos = @CRAN@`), so `p_load` cannot install anything during a render — install with `repos = "https://cloud.r-project.org"`. `ggtree` (Bioconductor) is not installed and not used; `p_load` only warns. The setup chunk runs `rm(list = ls())`.
@@ -100,7 +102,7 @@ Earlier fixes (2026-12-18): species counts in the text (were miscounted); `extra
 
 Mark as **[DECISION NEEDED]** and bring to Daniel:
 
-- **"Prediction accuracy" is in-sample.** Observed species' estimates are informed by their own data, so the ms sentence "the model predicted known data reasonably well" (Figure 1b) is not a test of prediction. A predictive claim needs leave-one-species-out (or k-fold) cross-validation — each refit takes ~2 min, so this is now cheap.
+- **Prediction accuracy is cross-validated** (since 2026-12-18): leave-one-species-out, refitting the model with the species' value hidden and predicting it from the values MCMCglmm imputes (`$Liab`, so the prediction uses the phylogeny and the species' other traits). z and static CTmax are hidden together (same TDT curve), otherwise z would leak in through static CTmax. Refits use shorter chains (100k after 3k burn-in, 2,000 samples). Results: static CTmax r 0.92, z 0.57, dynamic CTmax 0.56, CFL 0.29; z prediction intervals are wide. The in-sample comparison in the `posteriors` chunk is a fit check only.
 - **Species estimate definition.** Estimates are intercept + phylogenetic BLUP, which ignores the residual (non-phylogenetic) cross-trait covariance. The alternative for missing cells is the augmented values MCMCglmm stores in `$Liab` (`pl = TRUE`).
 - **Prior sensitivity.** Inverse-Wishart `V = diag(4), nu = 1.002` with only 19–20 species for the TDT traits: correlations and H² may be prior-driven. Check parameter-expanded priors.
 - **Shared estimation error.** z and static CTmax come from the same regression; their sampling errors correlate (median −0.43 at 1 h), which can leak into the residual covariance between them. Measurement-error terms (`mev`, or a bivariate error covariance) would address it.

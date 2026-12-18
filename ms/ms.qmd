@@ -289,6 +289,10 @@ check_ctmax <- predict_accuracy(data, ctmax, trait = ctmax)
   totcor_ctmax_cfls <- total_corrs(vcv, trait1 = "ctmax", trait2 = "cfts")
    posterior.mode(totcor_ctmax_cfls); HPDinterval(totcor_ctmax_cfls)
 
+# Static CTmax (1 h, the modelled trait) against fertility limits for the species with both traits observed. Raw correlation across species (not phylogenetically corrected).
+  static_cfl   <- data %>% filter(!is.na(ctmax_1h), !is.na(cfts)) %>% mutate(diff_1h = ctmax_1h - cfts)
+  static_cfl_r <- cor.test(static_cfl$ctmax_1h, static_cfl$cfts)
+
 ```
 
 ```{r, cv}
@@ -311,7 +315,8 @@ if(rerun_cv){
 
 # Accuracy of the cross-validated predictions, by trait (rows named by trait)
   cv_sum <- cv_summary(cv)
-  cv_z   <- cv[cv$trait == "tdt_z", ] # Figure 1b
+  cv_ct1h <- cv[cv$trait == "ctmax_1h", ] # Figure 1b
+  cv_z    <- cv[cv$trait == "tdt_z", ]    # Figure 1c
 ```
 
 ```{r, posteriorsz}
@@ -356,16 +361,16 @@ where $u$ is the overall mean (intercept) for each trait; $p_{k}$ is the phyloge
 Models including phylogeny were better supported than models without phylogeny ($\Delta DIC$ = `r mcmcglmm_model_z_trans_nophylo$DIC - mcmcglmm_model_z_trans$DIC`). Dynamic and static $CT_{max}$ and $z^{TDT}$ exhibited moderate to strong phylogenetic signal, indicating evolutionary conservatism in heat tolerance, whereas phylogenetic signal in CFLs was weaker and highly uncertain (Phylogenetic $H^2$: $CT_{max}$ – `r posterior.mode(h2_ctmax)`, 95% credible interval [CrI]: `r HPDinterval(h2_ctmax)[,"lower"]` to `r HPDinterval(h2_ctmax)[,"upper"]`; $CT_{max,1h}^{TDT}$ – `r posterior.mode(h2_ct1h)`, 95% CrI: `r HPDinterval(h2_ct1h)[,"lower"]` to `r HPDinterval(h2_ct1h)[,"upper"]`; $z^{TDT}$ – `r posterior.mode(h2_z)`, 95% CrI: `r HPDinterval(h2_z)[,"lower"]` to `r HPDinterval(h2_z)[,"upper"]`; CFLs – `r posterior.mode(h2_cfls)`, 95% CrI: `r HPDinterval(h2_cfls)[,"lower"]` to `r HPDinterval(h2_cfls)[,"upper"]`).
 
 ##### Evolutionary relationships can help understand thermal tolerance in species lacking data
-The model predicted known data reasonably well for most traits (correlation between known values and values estimated from the model: $z^{TDT}$ – `r cor.test(check_z$trait, check_z$est)$estimate`, 95% CI: `r cor.test(check_z$trait, check_z$est)$conf.int[1]` to `r cor.test(check_z$trait, check_z$est)$conf.int[2]`, p < 0.001, @fig-treesub; $CT_{max}$ – `r cor.test(check_ctmax$trait, check_ctmax$est)$estimate`, 95% CI: `r cor.test(check_ctmax$trait, check_ctmax$est)$conf.int[1]` to `r cor.test(check_ctmax$trait, check_ctmax$est)$conf.int[2]`, p < 0.001; CFLs – `r cor.test(check_cfls$trait, check_cfls$est)$estimate`, 95% CI: `r cor.test(check_cfls$trait, check_cfls$est)$conf.int[1]` to `r cor.test(check_cfls$trait, check_cfls$est)$conf.int[2]`, p < 0.001), suggesting that even this basic model could be used to provide sensible quantitative measures for *Drosophila* species without heat tolerance estimates. While modelling approaches such as these are not a replacement for actual empirical data, they could be used to provide informed judgements on thermal tolerance in the absence of such information, but should be tested (using cross-validation) and refined when necessary.
+In leave-one-species-out cross-validation, in which each species' value was hidden, the model refitted and the value predicted from the phylogeny and the species' remaining traits, predictions were accurate for static $CT_{max}$ (correlation between observed and predicted values: r = `r cv_sum["ctmax_1h", "r"]`, 95% CI: `r cv_sum["ctmax_1h", "r_lower"]` to `r cv_sum["ctmax_1h", "r_upper"]`; @fig-treesub), which could draw on its strong correlation with dynamic $CT_{max}$, moderately accurate for dynamic $CT_{max}$ (r = `r cv_sum["ctmax", "r"]`, 95% CI: `r cv_sum["ctmax", "r_lower"]` to `r cv_sum["ctmax", "r_upper"]`) and $z^{TDT}$ (r = `r cv_sum["tdt_z", "r"]`, 95% CI: `r cv_sum["tdt_z", "r_lower"]` to `r cv_sum["tdt_z", "r_upper"]`, @fig-treesub), and poor for CFLs (r = `r cv_sum["cfts", "r"]`, 95% CI: `r cv_sum["cfts", "r_lower"]` to `r cv_sum["cfts", "r_upper"]`). Compared with predicting each species from the mean of the other species, the model reduced squared prediction error by `r round(100 * cv_sum["ctmax_1h", "skill"])`% for static $CT_{max}$, `r round(100 * cv_sum["tdt_z", "skill"])`% for $z^{TDT}$, `r round(100 * cv_sum["ctmax", "skill"])`% for dynamic $CT_{max}$ and `r round(100 * cv_sum["cfts", "skill"])`% for CFLs, and its 95% prediction intervals contained the observed value for `r round(100 * min(cv_sum$coverage))`–`r round(100 * max(cv_sum$coverage))`% of species. While modelling approaches such as these are not a replacement for actual empirical data, they could provide informed estimates of lethal limits for *Drosophila* species without heat tolerance data, provided their uncertainty is carried forward; fertility limits are, at present, poorly predicted from the phylogeny and the other traits.
 
 ##### Dynamic and static lethal limits are evolutionarily correlated in *Drosophilids*
 
-Dynamic and static $CT_{max}$ were strongly phylogenetically correlated (r = `r posterior.mode(phylocor_ctmax_ct1h)`, 95% CrI: `r HPDinterval(phylocor_ctmax_ct1h)[,"lower"]` to `r HPDinterval(phylocor_ctmax_ct1h)[,"upper"]`). The phylogenetic correlation between $CT_{max}$ and critical fertility limits was positive but highly uncertain (r = `r posterior.mode(phylocor_ctmax_cfls)`, 95% CrI: `r HPDinterval(phylocor_ctmax_cfls)[,"lower"]` to `r HPDinterval(phylocor_ctmax_cfls)[,"upper"]`), although the two were modestly positively correlated across species once phylogenetic and species-specific (residual) covariation were combined (r = `r posterior.mode(totcor_ctmax_cfls)`, 95% CrI: `r HPDinterval(totcor_ctmax_cfls)[,"lower"]` to `r HPDinterval(totcor_ctmax_cfls)[,"upper"]`, @fig-treesub). Static $CT_{max}$ showed a similarly uncertain phylogenetic correlation with CFLs (r = `r posterior.mode(phylocor_ct1h_cfls)`, 95% CrI: `r HPDinterval(phylocor_ct1h_cfls)[,"lower"]` to `r HPDinterval(phylocor_ct1h_cfls)[,"upper"]`). There was no clear phylogenetic correlation between $z^{TDT}$ and either lethal or sub-lethal limits (cor($CT_{max}$, $z^{TDT}$) = `r posterior.mode(phylocor_ctmax_tdt)`, 95% CrI: `r HPDinterval(phylocor_ctmax_tdt)[,"lower"]` to `r HPDinterval(phylocor_ctmax_tdt)[,"upper"]`; cor($CT_{max,1h}^{TDT}$, $z^{TDT}$) = `r posterior.mode(phylocor_ct1h_tdt)`, 95% CrI: `r HPDinterval(phylocor_ct1h_tdt)[,"lower"]` to `r HPDinterval(phylocor_ct1h_tdt)[,"upper"]`; cor(CFLs, $z^{TDT}$) = `r posterior.mode(phylocor_tdt_cfls)`, 95% CrI: `r HPDinterval(phylocor_tdt_cfls)[,"lower"]` to `r HPDinterval(phylocor_tdt_cfls)[,"upper"]`). These results suggest that sub-lethal measures, such as CFLs, may track a species' upper lethal limit, but data on more species are needed to resolve whether this reflects shared evolutionary history. It would be interesting to understand if this is a general phenomenon across more taxonomic groups. 
+Dynamic and static $CT_{max}$ were strongly phylogenetically correlated (r = `r posterior.mode(phylocor_ctmax_ct1h)`, 95% CrI: `r HPDinterval(phylocor_ctmax_ct1h)[,"lower"]` to `r HPDinterval(phylocor_ctmax_ct1h)[,"upper"]`). The phylogenetic correlation between $CT_{max}$ and critical fertility limits was positive but highly uncertain (r = `r posterior.mode(phylocor_ctmax_cfls)`, 95% CrI: `r HPDinterval(phylocor_ctmax_cfls)[,"lower"]` to `r HPDinterval(phylocor_ctmax_cfls)[,"upper"]`), although the two were modestly positively correlated across species once phylogenetic and species-specific (residual) covariation were combined (r = `r posterior.mode(totcor_ctmax_cfls)`, 95% CrI: `r HPDinterval(totcor_ctmax_cfls)[,"lower"]` to `r HPDinterval(totcor_ctmax_cfls)[,"upper"]`). Static $CT_{max}$ showed a similarly uncertain phylogenetic correlation with CFLs (r = `r posterior.mode(phylocor_ct1h_cfls)`, 95% CrI: `r HPDinterval(phylocor_ct1h_cfls)[,"lower"]` to `r HPDinterval(phylocor_ct1h_cfls)[,"upper"]`). <!-- CHECK (Claude, 2026-12-18): the CFL values (and the Parratt CTmax fill-ins) in drosi_data.csv appear attached to the wrong species — re-pairing the Parratt rows' values with alphabetically sorted names raises agreement with the PNAS CTmax from r = 0.19 to 0.88 — and the column may hold LT80 rather than TFL80. Every CFL result here is provisional until the values are re-matched from Parratt et al.'s Dryad file (doi:10.5061/dryad.f4qrfj6tt). --> For the `r nrow(static_cfl)` species with both, static $CT_{max}$ for a 1-h exposure exceeded CFLs by `r round(mean(static_cfl$diff_1h), 1)` °C on average (CFLs were measured after 4-h exposures; @Parratt2021), and the two were correlated across species at r = `r static_cfl_r$estimate` (95% CI: `r static_cfl_r$conf.int[1]` to `r static_cfl_r$conf.int[2]`; @fig-treesub). There was no clear phylogenetic correlation between $z^{TDT}$ and either lethal or sub-lethal limits (cor($CT_{max}$, $z^{TDT}$) = `r posterior.mode(phylocor_ctmax_tdt)`, 95% CrI: `r HPDinterval(phylocor_ctmax_tdt)[,"lower"]` to `r HPDinterval(phylocor_ctmax_tdt)[,"upper"]`; cor($CT_{max,1h}^{TDT}$, $z^{TDT}$) = `r posterior.mode(phylocor_ct1h_tdt)`, 95% CrI: `r HPDinterval(phylocor_ct1h_tdt)[,"lower"]` to `r HPDinterval(phylocor_ct1h_tdt)[,"upper"]`; cor(CFLs, $z^{TDT}$) = `r posterior.mode(phylocor_tdt_cfls)`, 95% CrI: `r HPDinterval(phylocor_tdt_cfls)[,"lower"]` to `r HPDinterval(phylocor_tdt_cfls)[,"upper"]`). Whether fertility and lethal limits covary across species, and whether any covariation reflects shared evolutionary history, remains unresolved with the species sampled so far. It would be interesting to understand if this is a general phenomenon across more taxonomic groups. 
 
 ```{r, fig1-caption}
 #| include: false
 # Figure 1 caption, built here because its numbers come from the data
-fig1_cap <- paste0("(a) Phylogenetic relationships among the ", num_spp[['species']], " *Drosophila* species analysed. Rings show each species' value for, from the inside out, dynamic $CT_{max}$ (ramping assays), static $CT_{max}$ for a 1-h exposure (from TDT curves), critical fertility limit (CFL) and $z^{TDT}$; darker shades are higher values within each trait, and empty tiles are species without data, which the model imputes. (b) Observed $z^{TDT}$ against its leave-one-species-out prediction for the ", nrow(cv_z), " species with data: each species' $z^{TDT}$ and static $CT_{max}$ were hidden, the model refitted, and $z^{TDT}$ predicted from the phylogeny and the species' remaining traits (posterior mean and 95% prediction interval); dashed line, 1:1. (c) Dynamic $CT_{max}$ against CFL for the ", sum(!is.na(data$ctmax) & !is.na(data$cfts)), " species with both.")
+fig1_cap <- paste0("(a) Phylogenetic relationships among the ", num_spp[['species']], " *Drosophila* species analysed. Rings show each species' value for, from the inside out, dynamic $CT_{max}$ (ramping assays), static $CT_{max}$ for a 1-h exposure (from TDT curves), critical fertility limit (CFL) and $z^{TDT}$; darker shades are higher values within each trait, and empty tiles are species without data, which the model imputes. (b, c) Observed values against their leave-one-species-out predictions for (b) static $CT_{max}$ for a 1-h exposure (", nrow(cv_ct1h), " species) and (c) $z^{TDT}$ (", nrow(cv_z), " species): each species' static $CT_{max}$ and $z^{TDT}$ were hidden together, the model refitted, and both predicted from the phylogeny and the species' remaining traits (posterior mean and 95% prediction interval); dashed line, 1:1; r, cross-validated correlation. (d) Static $CT_{max}$ for a 1-h exposure against CFL (measured after 4-h static heat stress) for the ", nrow(static_cfl), " species with both; dashed line, 1:1; r, correlation across species, not phylogenetically corrected.")
 ```
 
 ```{r, fig-treesub}
@@ -375,15 +380,11 @@ fig1_cap <- paste0("(a) Phylogenetic relationships among the ", num_spp[['specie
 #| echo: false
 #| message: false
 
-data_ct_cfts <- data  %>% group_by(species)  %>% summarise(ctmax_m = mean(ctmax),
-                                                          cfts_m = mean(cfts),
-                                                   tdt_z_m = mean(tdt_z))  %>% data.frame()
-
 # Figure 1 is written as a PDF (vector, for submission) and a PNG (for the Word render). rerun = TRUE redraws both from the objects above.
 rerun = FALSE
 if(rerun){
   draw_fig1 <- function(){
-    layout(matrix(c(1, 1, 2, 2, 3, 4), nrow = 3, byrow = TRUE), heights = c(8.1, 0.7, 2.4)) # phylogeny across the top, its key, two panels below
+    layout(matrix(c(1, 1, 1, 2, 2, 2, 3, 4, 5), nrow = 3, byrow = TRUE), heights = c(8.1, 0.7, 2.4)) # phylogeny across the top, its key, three panels below
     par(cex = 1) # layout() shrinks text in multi-panel figures; keep it full size
 
     # (a) Phylogeny with the data each species has
@@ -395,19 +396,32 @@ if(rerun){
     mtext("a", side = 3, line = -1.5, adj = 0.01, font = 2, cex = 1.1)
     trait_tree_key(tree_key)
 
-    # (b) Observed z against its leave-one-species-out prediction (z and static CTmax hidden, model refitted)
-    par(mar = c(4.5, 4.5, 2, 1))
-    plot(observed ~ predicted, data = cv_z, type = "n", xlim = range(c(cv_z$lower, cv_z$upper)),
-         xlab = expression("Predicted"~italic(z)^TDT~"(cross-validated)"), ylab = expression("Observed"~italic(z)^TDT), las = 1, bty = "l")
-    abline(a = 0, b = 1, lty = 2, col = "#666666")
-    segments(cv_z$lower, cv_z$observed, cv_z$upper, cv_z$observed, col = "#f47230", lwd = 1.2) # 95% prediction interval
-    points(cv_z$predicted, cv_z$observed, pch = 21, bg = "#f47230", col = "white", lwd = 1, cex = 1.5) # posterior mean
-    mtext("b", side = 3, line = 0.6, adj = -0.08, font = 2, cex = 1.1)
+    # (b, c) Observed values against their leave-one-species-out predictions (static CTmax and z hidden together, model refitted).
+    # Both axes share one range, so the dashed 1:1 line is the diagonal.
+    cv_panel <- function(d, trait, col, line_col, title, letter){
+      lim <- range(c(d$lower, d$upper, d$observed))
+      plot(observed ~ predicted, data = d, type = "n", xlim = lim, ylim = lim, xlab = "Predicted", ylab = "Observed", las = 1, bty = "l")
+      abline(a = 0, b = 1, lty = 2, col = "#666666")
+      segments(d$lower, d$observed, d$upper, d$observed, col = line_col, lwd = 1.2) # 95% prediction interval
+      points(d$predicted, d$observed, pch = 21, bg = col, col = "white", lwd = 1, cex = 1.4) # posterior mean
+      text(lim[1], lim[2], paste0("r = ", formatC(cv_sum[trait, "r"], format = "f", digits = 2)), adj = c(0, 1), col = "#191919")
+      mtext(title, side = 3, line = 0.4, cex = 0.85)
+      mtext(letter, side = 3, line = 0.4, adj = -0.25, font = 2, cex = 1.1)
+    }
+    par(mar = c(4.5, 4.2, 2, 0.8))
+    cv_panel(cv_ct1h, "ctmax_1h", col = "#f2a600", line_col = "#c48700", title = expression("Static"~CT[max]~"1 h (°C)"), letter = "b")
+    cv_panel(cv_z, "tdt_z", col = "#f47230", line_col = "#f47230", title = expression(italic(z)^TDT~"(°C)"), letter = "c")
 
-    # (c) CTmax against fertility limit
-    plot(ctmax_m ~ cfts_m, data = data_ct_cfts, ylab = expression("Dynamic"~CT[max]~"(°C)"), xlab = "Critical fertility limit (°C)",
-         pch = 16, cex = 1.5, col = "#191919", las = 1, bty = "l")
-    mtext("c", side = 3, line = 0.6, adj = -0.08, font = 2, cex = 1.1)
+    # (d) Static CTmax (1 h) against fertility limit
+    lim <- range(c(static_cfl$ctmax_1h, static_cfl$cfts))
+    plot(cfts ~ ctmax_1h, data = static_cfl, type = "n", xlim = lim, ylim = lim, xaxt = "n", yaxt = "n",
+         xlab = expression("Static"~CT[max]~"1 h"), ylab = "CFL", bty = "l")
+    axis(1, at = pretty(lim, 4)); axis(2, at = pretty(lim, 4), las = 1)
+    abline(a = 0, b = 1, lty = 2, col = "#666666")
+    points(static_cfl$ctmax_1h, static_cfl$cfts, pch = 21, bg = "#00b894", col = "white", lwd = 1, cex = 1.4)
+    text(lim[1], lim[1] + 0.77 * diff(lim), paste0("r = ", sub("-", "\u2212", formatC(unname(static_cfl_r$estimate), format = "f", digits = 2))), adj = c(0, 0.5), col = "#191919")
+    mtext("Lethal vs fertility limit (°C)", side = 3, line = 0.4, cex = 0.85)
+    mtext("d", side = 3, line = 0.4, adj = -0.25, font = 2, cex = 1.1)
   }
 
   pdf(height = 11.2, width = 8.1, file = here::here("output", "fig", "fig1.pdf"), bg = "white")
