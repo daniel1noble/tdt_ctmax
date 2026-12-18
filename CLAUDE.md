@@ -25,9 +25,9 @@ You are a **thermal physiologist and phylogenetic-comparative statistician** (MC
 
 **Question.** Are lethal (static CTmax; TDT slope z), and sublethal (thermal fertility limits) heat-tolerance measures phylogenetically correlated across *Drosophila*, and can phylogenetic multivariate imputation fill in species that lack them? Written up as **Box 1** ("Comparing the utility of TDT curves to other measures of heat tolerance within a comparative framework") plus its supplement — the parent paper and target journal are **not recorded here; ask Daniel**.
 
-**Model.** Three-response MCMCglmm (`ctmax`, `cfts`, `tdt_z`) on **one row per species**: `us(trait):animal` (phylogeny) + `us(trait):units` (species-level residual); missing traits are estimated by data augmentation. Also a z-scaled version and a no-phylogeny version (units only, for ΔDIC). Phylogenetic H² = phylo / (phylo + units). A species' estimate = intercept + phylogenetic BLUP.
+**Model.** Four-response MCMCglmm on **one row per species** — `ctmax` (dynamic CTmax, ramping assays), `ctmax_1h` (static CTmax for a 1-h exposure, from each TDT line), `tdt_z` (TDT slope) and `cfts` (acute fertility limit): `us(trait):animal` (phylogeny) + `us(trait):units` (species-level residual); missing traits are estimated by data augmentation. Also a z-scaled version and a no-phylogeny version (units only, for ΔDIC). Phylogenetic H² = phylo / (phylo + units). A species' estimate = intercept + phylogenetic BLUP.
 
-**Data sources** (as cited in the ms; verify before re-citing): CTmax from the rows labelled "van heerwaarden PNAS" in `drosi_data.csv` (the ms cites van Heerwaarden & Sgrò 2021 and Kellermann et al. 2012 — which paper these rows come from is unconfirmed, see the `<!-- CHECK -->` comment in the ms) plus Parratt et al. 2021; TDT parameters from Jørgensen et al. 2019 and Rezende et al. 2014, plus TDT data for **8 new species** supplied by Vanessa (commit `eb1ff93`, 2023-02; methods in the supplement); fertility limits (acute) from Parratt et al. 2021.
+**Data sources** (as cited in the ms; verify before re-citing): CTmax from the rows labelled "van heerwaarden PNAS" in `drosi_data.csv` (the ms cites van Heerwaarden & Sgrò 2021 and Kellermann et al. 2012 — which paper these rows come from is unconfirmed, see the `<!-- CHECK -->` comment in the ms) plus Parratt et al. 2021; TDT parameters refitted from raw knockdown times for Jørgensen et al. 2019's 11 species (`data/Jorgensen_Drosophila_heat_tolerance_static_assays.xlsx`, Dryad doi:10.5061/dryad.840j728) and for **8 new species** supplied by Vanessa (`data/tdt_curves.csv`; commit `eb1ff93`, 2023-02; methods in the supplement); *D. pseudoobscura* z from the file (source not in the repo; the ms also cites Rezende et al. 2014); fertility limits (acute) from Parratt et al. 2021.
 
 **People.** Vanessa Kellermann (La Trobe) and Carla Sgrò (Monash) — data and co-authors; Vanessa revised Box 1 (Sep 2023). Pieter Arnold wrote `R/damage repair models.Rmd`. Johannes Overgaard has expressed interest in joining (2026). Respect each author's code.
 
@@ -46,7 +46,10 @@ R/Colinet.R             scratch TDT calc for two Colinet curves
 R/Analyses_CTmax_z.R    third-party cross-taxon CTmax–z plotting script; not used by ms
 data/drosi_data.csv     raw compiled data: 149 rows (one per CTmax measurement), 114 species (3 spelled two ways, e.g. "D. affinis"/"D.affinis");
                         z and fertility limits are copied onto every row of a species. The ms setup chunk reduces it to one row per species (§5).
-data/tdt_curves.csv     knockdown times for the 8 new species (from data/tdt_data.xlsx, the raw lab workbook)
+data/tdt_curves.csv     knockdown times (minutes, females) for the 8 new species (from data/tdt_data.xlsx, the raw lab workbook;
+                        its "analysed" sheet names the species behind the codes, e.g. rub = D. rubida)
+data/Jorgensen_*.xlsx   Jørgensen et al. 2019 static assays (Dryad): knockdown minutes, females; read with skip = 9.
+                        Pot.mean = "N" rows are vial medians where not every fly knocked down (kept)
 data/Dataset_CTm*_z.txt cross-taxon TDT compilations used by R/Analyses_CTmax_z.R
 data/plants.xlsx        "Andy's plant data" (6 rows); not used by ms
 data/Rezende_Science_Data_Scripts/, Thermal-tolerances-main/, doi_10/
@@ -55,7 +58,8 @@ data/Rezende_Science_Data_Scripts/, Thermal-tolerances-main/, doi_10/
 phylogeny/drosi2.tre    tree used by ms (drosi.tre = earlier version); not ultrametric -> force.ultrametric(method = "extend")
 bib/                    refs.bib, nature.csl, template.docx (Word reference doc)
 output/                 GITIGNORED, Dropbox only:
-  model/mv_species*.rds   the 3 current fits (one row per species, 2026-12-18)
+  model/mv4_species*.rds  the 3 current fits (four traits, one row per species, 2026-12-18)
+  model/mv_species*.rds   intermediate three-trait fits from the same day — superseded, deletable on Daniel's OK
   model/mcmcglmm_model*   superseded 2023 row-level fits (~1.3 GB) — kept until Daniel says otherwise
   fig/fig1.pdf, fig1.png  Figure 1 (PDF for submission, PNG for the Word render); fig/archive/ = superseded versions
 ```
@@ -65,7 +69,7 @@ This predates the house compendium layout (`output/models`, `notes/`, `renv.lock
 ## 4. Rendering and models
 
 - **Render:** `quarto render ms/ms.qmd --to docx` (Word via `bib/template.docx`); PDF is also configured. Inspect the output, not just the exit code.
-- **Fits are cached.** `rerun = FALSE` in the `models` chunk reads `output/model/mv_species*.rds`. Refitting = three 300k-iteration fits, ~2 min each (2026-12-18); still get Daniel's go-ahead, and save under new names rather than overwrite. Figure 1 (`fig1.pdf` + `fig1.png`) is likewise only redrawn with `rerun = TRUE` in `fig-treesub` — redraw it whenever its inputs change, or the render shows a stale figure. The render includes `fig1.png` directly (magick can't read PDFs here: no ghostscript/pdftools).
+- **Fits are cached.** `rerun = FALSE` in the `models` chunk reads `output/model/mv4_species*.rds`. Refitting = three 300k-iteration fits, a few minutes each (2026-12-18); still get Daniel's go-ahead, and save under new names rather than overwrite. Figure 1 (`fig1.pdf` + `fig1.png`) is likewise only redrawn with `rerun = TRUE` in `fig-treesub` — redraw it whenever its inputs change, or the render shows a stale figure. The render includes `fig1.png` directly (magick can't read PDFs here: no ghostscript/pdftools).
 - **Checking numbers without a render:** `knitr::purl()` the ms (copied to `.Rmd`), swap the `p_load` line for `library()` calls, stop before the `tbl-1` chunk (flextable), source it from the repo root, then evaluate each inline `` `r ...` `` expression.
 - **A clean checkout cannot render**: `output/` is gitignored, so the fits and Figure 1 exist only on Dropbox.
 - **Packages:** R 4.6.2 / Quarto 1.7 locally. The setup chunk's `pacman::p_load()` would **install** missing packages (as of 2026-12-18 seven are missing: metafor, flextable, ggtree (Bioconductor), viridis, latex2exp, orchaRd, multcomp; only flextable is actually used, in `tbl-1`) — flag before rendering. The setup chunk also runs `rm(list = ls())`.
@@ -78,13 +82,17 @@ Do not quietly revisit; if you think one is wrong, make the case explicitly. All
 - **One row per species.** The old row-level model pseudo-replicated z and fertility limits (copied onto every row) and reproduced observed z exactly. The `species` random effect is dropped (not identifiable with one row per species).
 - **CTmax:** the "van heerwaarden PNAS" value where a species has one (96 species), otherwise Parratt et al. 2021 (17 species). Not averaged: for the 25 species with both, the sources agree poorly (r = 0.19, SD of difference 2.6 °C). CTmax from the chronic study (van Heerwaarden & Sgrò 2021) is not used.
 - **Fertility limit:** acute values only (Parratt et al. 2021; 42 species). The chronic values (van Heerwaarden & Sgrò 2021, rows with `stress = chronic`) are a different measure, 3–8 °C lower for the same species, and are excluded.
-- **New-species z** comes from `tdt_calc()` on `data/tdt_curves.csv` (unrounded); this adds *D. rubida*, which was missing from `drosi_data.csv`.
+- **Both CTmax sources are dynamic (ramping) assays** (Daniel). The Parratt column is their ramping CTmax, not their 4-h static LT80: it sits a median 3.2 °C above their fertility limit and never equals it, whereas LT80 equals TFL80 in most species.
+- **Fourth trait: static CTmax standardised to a 1-h exposure** (`ctmax_1h`), T(t) = CTmax_1min − z·log10(t). 1 h, not the 1-min intercept or 4 h: assays centre on ~30 min, and the sampling correlation between the z and static-CTmax estimates is +0.92 at 1 min, −0.43 at 1 h, −0.80 at 4 h.
+- **z and ctmax_1h come from the same TDT fit** (`tdt_calc(x, t_ref = 60)`, OLS of log10 knockdown minutes on temperature) for 19 species: the 8 new species (unrounded; adds *D. rubida*) and Jørgensen's 11 (all rows; reproduces the published z within 0.16). *D. pseudoobscura* keeps its file z, `ctmax_1h` NA.
 - **Tree tip `D.meridionalisa` is renamed `D.meridionalis`** in code (the tip sits among repleta-group relatives). *D. mayaguana* is genuinely absent from the tree and is dropped.
-- Result: 115 species with data, 114 analysed; CTmax 113, z 20, fertility limit 42.
+- Result: 115 species with data, 114 analysed; dynamic CTmax 113, static CTmax (1 h) 19, z 20, fertility limit 42.
 
-Earlier fixes (2026-12-18): species counts in the text (were miscounted); `extract_blups()` aligns phylogenetic and species BLUPs by name (they were added by position, 112/112 mismatched); Figure 1 typos; supplement species list (*D. rubida*, *kikkawai*).
+Earlier fixes (2026-12-18): species counts in the text (were miscounted); `extract_blups()` aligns phylogenetic and species BLUPs by name (they were added by position, 112/112 mismatched); Figure 1 typos; supplement species list (*D. rubida*, *kikkawai*); the ms called the ramping CTmax "static" and the TDT measures "dynamic".
 
-**Still open:** which paper(s) the "van heerwaarden PNAS" CTmax rows come from, and whether `@Heerwaarden2021` still belongs in the CTmax citation (`<!-- CHECK -->` comment in the ms).
+**Figure 1** (`fig-treesub`): (a) circular tree (`plot_trait_tree()`), one ring per trait (inside out: dynamic CTmax, static CTmax 1 h, CFL, z), each shaded light→dark by value in its own hue, empty tiles = no data; (b) observed vs estimated z with 95% credible intervals; (c) dynamic CTmax vs CFL.
+
+**Still open** (`<!-- CHECK -->` comments in the ms): which paper(s) the "van heerwaarden PNAS" CTmax rows come from, and whether `@Heerwaarden2021` still belongs in the CTmax citation; the Results prose (H² "moderate to strong", the CTmax–CFL "reasonably strong" correlation and its heading) was written for the 2023 model and needs rereading against the refitted numbers; the source of *D. pseudoobscura*'s z.
 
 ## 6. Open reviewer concerns — raise, don't resolve silently
 
@@ -92,9 +100,10 @@ Mark as **[DECISION NEEDED]** and bring to Daniel:
 
 - **"Prediction accuracy" is in-sample.** Observed species' estimates are informed by their own data, so the ms sentence "the model predicted known data reasonably well" (Figure 1b) is not a test of prediction. A predictive claim needs leave-one-species-out (or k-fold) cross-validation — each refit takes ~2 min, so this is now cheap.
 - **Species estimate definition.** Estimates are intercept + phylogenetic BLUP, which ignores the residual (non-phylogenetic) cross-trait covariance. The alternative for missing cells is the augmented values MCMCglmm stores in `$Liab` (`pl = TRUE`).
-- **Prior sensitivity.** Inverse-Wishart `V = diag(3), nu = 1.002` with only 20 species for z: correlations and H² may be prior-driven. Check parameter-expanded priors.
+- **Prior sensitivity.** Inverse-Wishart `V = diag(4), nu = 1.002` with only 19–20 species for the TDT traits: correlations and H² may be prior-driven. Check parameter-expanded priors.
+- **Shared estimation error.** z and static CTmax come from the same regression; their sampling errors correlate (median −0.43 at 1 h), which can leak into the residual covariance between them. Measurement-error terms (`mev`, or a bivariate error covariance) would address it.
 - **Measurement error unused.** `ctmax_se` is in the data but not passed as `mev`.
-- **Like-for-like measurands.** z from knockdown (coma) time in the new species vs the endpoints of each literature source; the reference time behind each CTmax^TDT; the time unit of `t_coma`. Check before pooling.
+- **Like-for-like measurands.** TDT data are knockdown times in minutes on females for both the new species and Jørgensen's (checked 2026-12-18). Still unchecked: the sex and ramp rate behind the "van heerwaarden PNAS" CTmax versus Parratt's (males, 0.1 °C/min per their preprint) — a likely reason the two sources agree poorly (r = 0.19).
 - **Censoring.** Flies not knocked down at 35 °C (*D. simulans*, *D. hydei*) were scored at the termination time — that biases z. A censored time-to-event fit would handle it.
 - **Interval language.** The ms labels HPD intervals "95% CI"; use credible intervals.
 

@@ -22,21 +22,20 @@ tree_checks <- function(data, tree, dataCol, type = c("checks", "prune")){
 
 
 #' @title TDT Curve Calculation
-#' @description This function calculates the slope and CTmax from a TDT curve fit using a linear regression
-#' @param data A dataframe containing the data  
-#' @return A data frame containing the slope and CTmax
-#' @export 
-tdt_calc <- function(data){
+#' @description This function calculates the slope (z) and the static CTmax at a reference exposure time from a TDT curve fit using a linear regression of log10 knockdown time on temperature
+#' @param data A dataframe containing the data, with columns `t_coma` (knockdown time, minutes) and `assay_temp` (°C)
+#' @param t_ref Reference exposure time, in the units of `t_coma`. The default (1) gives the intercept CTmax at log10(time) = 0; 60 gives the static CTmax for a 1-h exposure.
+#' @return A data frame containing z and CTmax at `t_ref`
+#' @export
+tdt_calc <- function(data, t_ref = 1){
 
   # Fit a linear regression to the data
       fit <- lm(log10(t_coma) ~ assay_temp, data = data)
-  
-  # Extract the slope and CTmax
-   slope <- -1/fit$coefficients[2]
-   CTmax <- -coef(fit)[1] / coef(fit)[2]
-  
-  # Return the slope and CTmax
-    return(data.frame(z = slope, CTmax = CTmax))
+       b0 <- unname(coef(fit)[1])
+       b1 <- unname(coef(fit)[2])
+
+  # z is the temperature change that changes knockdown time tenfold; CTmax is the temperature at which knockdown takes t_ref
+    return(data.frame(z = -1 / b1, CTmax = (log10(t_ref) - b0) / b1))
 
 }
 
@@ -67,21 +66,19 @@ extract_blups <- function(sol, trait){
   
 
 #' @title predict_accuracy
-#' @description This function calculates the accuracy of the model predictions compared to the data where we know the actual values
+#' @description This function compares the model's estimates with the data for the species where we know the actual values
 #' @param data A dataframe containing the data
-#' @param blups A list containing the phylogenetic BLUPs and the species BLUPs
+#' @param blups A matrix of posterior draws (rows) of each species' estimate (columns named by species)
 #' @param trait The trait to be analysed. Note that this is not a string, but the name of the trait
-#' @return A data frame containing the actual and predicted values for a given trait
+#' @return A data frame with the actual value (`trait`) and the posterior median (`est`) and 95% HPD interval (`lower`, `upper`) of each species' estimate
 predict_accuracy <- function(data, blups, trait){
-  # Get actual data. Note that we have species replicated multiple times. Stick to among species level so need to average the replicate populations of a given species. BLUPs are only estimated for a single species. 
-
+  # Get actual data, averaged within species in case a species has more than one row. BLUPs are only estimated for a single species.
   known <- data %>% filter(!is.na({{trait}})) %>% dplyr::select(species, {{trait}}) %>% group_by(species) %>% summarise(trait = mean({{trait}}))
-  
-  # Get estimated data
-    est <- apply(blups, 2, function(x) median(x))
-    est <- est[which(colnames(blups) %in% known$species)]
-    est <- data.frame(est)
-    est$species <- row.names(est)
+
+  # Posterior median and 95% HPD interval of each species' estimate
+      b <- as.matrix(blups)[, colnames(blups) %in% known$species, drop = FALSE]
+    hpd <- apply(b, 2, function(x) coda::HPDinterval(coda::as.mcmc(x)))
+    est <- data.frame(species = colnames(b), est = apply(b, 2, median), lower = hpd[1, ], upper = hpd[2, ])
 
   # Join the two
   check <- left_join(known, est, by = "species")
@@ -90,32 +87,38 @@ predict_accuracy <- function(data, blups, trait){
 }
 
 #' @title plot_trait_tree
-#' @description Plots a circular (fan) phylogeny with one ring of tiles per trait around the tips. A tile takes the trait's colour when the species has at least one observation of that trait, and `missing_col` when it has none (so the model imputes it).
+#' @description Plots a circular (fan) phylogeny with one ring of tiles per trait around the tips. Each ring has its own hue; a tile's shade shows the species' value (light = low, dark = high, scaled to that trait's range). Species without data for a trait (so the model imputes it) get an empty outlined tile.
 #' @param tree A phylo object. Tip labels must match the species names in `data`.
 #' @param data A data frame with one or more rows per species.
 #' @param traits Character vector of trait columns in `data`, innermost ring first.
 #' @param labels Labels written in the gap of the circle at each ring (character or expressions), innermost first.
-#' @param cols Fill colour for each trait when observed.
-#' @param missing_col Fill colour when a species has no data for a trait.
+#' @param cols Base hue for each trait.
 #' @param species Name of the species column in `data`.
 #' @param cex Size of the tip labels.
 #' @param open_angle Angle (degrees) of the gap left in the circle for the ring labels.
-#' @param legend_names Trait names used in the key (plain text).
-#' @param legend_pos Position of the key, as in `legend()`.
-#' @return Invisibly, a logical matrix (species x traits): TRUE where the species has data.
+#' @param legend_names Trait names (with units) used in the key, plain text.
+#' @param legend_digits Decimal places for each trait's range in the key.
+#' @param legend_pos "bottomleft" or "topleft".
+#' @return Invisibly, a matrix (species x traits) of the species values plotted (NA = no data).
 #' @examples
 #' \dontrun{
 #' plot_trait_tree(tree3, data, traits = c("ctmax", "tdt_z", "cfts"),
 #'                 cols = c("#257de0", "#f47230", "#00b894"))
 #' }
 plot_trait_tree <- function(tree, data, traits, labels = traits, cols,
-                            missing_col = "#e3e3e3", species = "species",
-                            cex = 0.5, open_angle = 30, legend_names = labels,
-                            legend_pos = "topleft"){
+                            species = "species", cex = 0.5, open_angle = 30,
+                            legend_names = labels, legend_digits = rep(1, length(traits)),
+                            legend_pos = "bottomleft"){
 
-  # Which species have at least one observation of each trait, in tip order
-  has_data <- sapply(traits, function(tr) tapply(!is.na(data[[tr]]), data[[species]], any))
-  has_data <- has_data[tree$tip.label, , drop = FALSE]
+  # Species mean of each trait, in tip order (NA = no data)
+  vals <- sapply(traits, function(tr) tapply(data[[tr]], data[[species]], function(x) if (all(is.na(x))) NA else mean(x, na.rm = TRUE)))
+  vals <- vals[tree$tip.label, , drop = FALSE]
+
+  # One sequential ramp per trait: a light tint (low values) through the base hue to a dark shade (high values)
+  mix <- function(col, with, p) grDevices::rgb(t((1 - p) * grDevices::col2rgb(col) + p * grDevices::col2rgb(with)), maxColorValue = 255)
+  ramps <- lapply(cols, function(cl) grDevices::colorRampPalette(c(mix(cl, "white", 0.75), cl, mix(cl, "black", 0.5)))(101))
+  rng <- lapply(seq_along(traits), function(k) range(vals[, k], na.rm = TRUE))
+  shade <- function(v, k) ramps[[k]][1 + round(100 * (v - rng[[k]][1]) / diff(rng[[k]]))]
 
   # Ring geometry, in units of tree height
      h <- max(ape::node.depth.edgelength(tree))
@@ -137,13 +140,16 @@ plot_trait_tree <- function(tree, data, traits, labels = traits, cols,
   r_tip <- max(sqrt(pp$xx[1:n]^2 + pp$yy[1:n]^2))
    half <- min(diff(sort(theta))) / 2 * 0.8 # angular half-width of a tile; 0.8 leaves a thin gap between species
 
-  tile <- function(r0, r1, a, col){
+  tile <- function(r0, r1, a, col, border = NA){
     a <- seq(a - half, a + half, length.out = 20)
-    polygon(c(r0 * cos(a), rev(r1 * cos(a))), c(r0 * sin(a), rev(r1 * sin(a))), col = col, border = NA)
+    polygon(c(r0 * cos(a), rev(r1 * cos(a))), c(r0 * sin(a), rev(r1 * sin(a))), col = col, border = border, lwd = 0.5)
   }
   for (k in seq_along(traits)) {
     r0 <- r_tip + ring_in[k]
-    for (i in seq_len(n)) tile(r0, r0 + width, theta[i], ifelse(has_data[i, k], cols[k], missing_col))
+    for (i in seq_len(n)) {
+      if (is.na(vals[i, k])) tile(r0, r0 + width, theta[i], "white", border = "#9a9a9a")
+      else tile(r0, r0 + width, theta[i], shade(vals[i, k], k))
+    }
   }
 
   # Ring labels in the middle of the gap, written across the ring (tangentially) and never upside down
@@ -156,13 +162,31 @@ plot_trait_tree <- function(tree, data, traits, labels = traits, cols,
     text(r * cos(a_gap), r * sin(a_gap), labels[[k]], srt = srt, cex = cex * 1.35, col = "#191919")
   }
 
-  # Key: ring colours with the number of species that have data, and the no-data colour
-  n_obs <- colSums(has_data)
-  key <- c(paste0(legend_names, ": ", n_obs, " of ", n, " species"), "No data (imputed by the model)")
-  legend(legend_pos, legend = key, fill = c(cols, missing_col), border = NA, bty = "n",
-         cex = cex * 1.5, text.col = "#191919", inset = 0.01)
+  # Key: per ring (inner first), its name and number of species with data, then a colour bar spanning its range; last, the no-data tile
+  usr <- par("usr"); W <- diff(usr[1:2]); H <- diff(usr[3:4]); lcex <- cex * 1.5
+   nm <- paste0(legend_names, " (n = ", colSums(!is.na(vals)), ")")
+   lo <- sapply(seq_along(traits), function(k) formatC(rng[[k]][1], format = "f", digits = legend_digits[k]))
+   hi <- sapply(seq_along(traits), function(k) formatC(rng[[k]][2], format = "f", digits = legend_digits[k]))
+   rh <- strheight("M", cex = lcex) * 2.2                          # row height
+   bh <- rh * 0.55; bw <- 0.12 * W                                  # colour bar height and width
+   x0 <- usr[1] + 0.015 * W
+ x_lo <- x0 + max(strwidth(nm, cex = lcex)) + 0.012 * W + max(strwidth(lo, cex = lcex)) # right edge of the low-value labels
+x_bar <- x_lo + 0.008 * W
+ rows <- length(traits) + 1
+y_top <- if (legend_pos == "topleft") usr[4] - 0.015 * H else usr[3] + 0.015 * H + rows * rh
+  for (k in seq_along(traits)) {
+    y <- y_top - (k - 0.5) * rh
+    text(x0, y, nm[k], adj = c(0, 0.5), cex = lcex, col = "#191919")
+    text(x_lo, y, lo[k], adj = c(1, 0.5), cex = lcex, col = "#666666")
+    xs <- seq(x_bar, x_bar + bw, length.out = 102)
+    rect(xs[-102], y - bh / 2, xs[-1], y + bh / 2, col = ramps[[k]], border = NA)
+    text(x_bar + bw + 0.008 * W, y, hi[k], adj = c(0, 0.5), cex = lcex, col = "#666666")
+  }
+  y <- y_top - (rows - 0.5) * rh
+  rect(x0, y - bh / 2, x0 + bh, y + bh / 2, col = "white", border = "#9a9a9a", lwd = 0.5)
+  text(x0 + bh + 0.008 * W, y, "No data (imputed by the model)", adj = c(0, 0.5), cex = lcex, col = "#191919")
 
-  invisible(has_data)
+  invisible(vals)
 }
 
 #' @title phylo_corrs
@@ -173,19 +197,17 @@ plot_trait_tree <- function(tree, data, traits, labels = traits, cols,
 #' @return A vector containing the posterior distribution of the phylogenetic correlation between the two traits
 phylo_corrs <- function(vcv, trait1, trait2){
     
-    # Grep strings
-    animalt1 <- paste0("trait", trait1)
-    animalt2 <- paste0("trait", trait2)
-    
-    # Extract the variance components
-    vart1 <- vcv[,grep(paste0(animalt1, ":", animalt1, ".animal"), colnames(vcv))]
-    vart2 <- vcv[,grep(paste0(animalt2, ":", animalt2, ".animal"), colnames(vcv))]
+    # Column names in the VCV (exact names, so "ctmax" never matches "ctmax_1h")
+    t1 <- paste0("trait", trait1)
+    t2 <- paste0("trait", trait2)
 
-    # extract covariance between traits
-    cov_name <- paste0(animalt1, ":", animalt2, ".animal")
+    # Extract the phylogenetic variances and the covariance between traits
+    vart1 <- vcv[, paste0(t1, ":", t1, ".animal")]
+    vart2 <- vcv[, paste0(t2, ":", t2, ".animal")]
+    covar <- vcv[, paste0(t1, ":", t2, ".animal")]
 
-    # Calculate correlatoon
-    r_phylo <- vcv[,cov_name] / sqrt(vart1 * vart2)
+    # Calculate correlation
+    r_phylo <- covar / sqrt(vart1 * vart2)
 
     return(r_phylo)
 }
