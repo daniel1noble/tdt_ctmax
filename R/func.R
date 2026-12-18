@@ -98,8 +98,8 @@ predict_accuracy <- function(data, blups, trait){
 #' @param open_angle Angle (degrees) of the gap left in the circle for the ring labels.
 #' @param legend_names Trait names (with units) used in the key, plain text.
 #' @param legend_digits Decimal places for each trait's range in the key.
-#' @param legend_pos "bottomleft" or "topleft".
-#' @return Invisibly, a matrix (species x traits) of the species values plotted (NA = no data).
+#' @param legend_pos "bottomleft" or "topleft" to draw the key inside the tree panel, or "none" to draw it separately with `trait_tree_key()`.
+#' @return Invisibly, a list with the species values plotted (`values`, NA = no data) and what `trait_tree_key()` needs to draw the key.
 #' @examples
 #' \dontrun{
 #' plot_trait_tree(tree3, data, traits = c("ctmax", "tdt_z", "cfts"),
@@ -116,7 +116,7 @@ plot_trait_tree <- function(tree, data, traits, labels = traits, cols,
 
   # One sequential ramp per trait: a light tint (low values) through the base hue to a dark shade (high values)
   mix <- function(col, with, p) grDevices::rgb(t((1 - p) * grDevices::col2rgb(col) + p * grDevices::col2rgb(with)), maxColorValue = 255)
-  ramps <- lapply(cols, function(cl) grDevices::colorRampPalette(c(mix(cl, "white", 0.75), cl, mix(cl, "black", 0.5)))(101))
+  ramps <- lapply(cols, function(cl) grDevices::colorRampPalette(c(mix(cl, "white", 0.75), cl, mix(cl, "black", 0.35)))(101))
   rng <- lapply(seq_along(traits), function(k) range(vals[, k], na.rm = TRUE))
   shade <- function(v, k) ramps[[k]][1 + round(100 * (v - rng[[k]][1]) / diff(rng[[k]]))]
 
@@ -162,6 +162,9 @@ plot_trait_tree <- function(tree, data, traits, labels = traits, cols,
     text(r * cos(a_gap), r * sin(a_gap), labels[[k]], srt = srt, cex = cex * 1.35, col = "#191919")
   }
 
+  key <- list(values = vals, ramps = ramps, range = rng, names = legend_names, digits = legend_digits, n = colSums(!is.na(vals)))
+  if (legend_pos == "none") return(invisible(key))
+
   # Key: per ring (inner first), its name and number of species with data, then a colour bar spanning its range; last, the no-data tile
   usr <- par("usr"); W <- diff(usr[1:2]); H <- diff(usr[3:4]); lcex <- cex * 1.5
    nm <- paste0(legend_names, " (n = ", colSums(!is.na(vals)), ")")
@@ -186,7 +189,33 @@ y_top <- if (legend_pos == "topleft") usr[4] - 0.015 * H else usr[3] + 0.015 * H
   rect(x0, y - bh / 2, x0 + bh, y + bh / 2, col = "white", border = "#9a9a9a", lwd = 0.5)
   text(x0 + bh + 0.008 * W, y, "No data (imputed by the model)", adj = c(0, 0.5), cex = lcex, col = "#191919")
 
-  invisible(vals)
+  invisible(key)
+}
+
+#' @title trait_tree_key
+#' @description Draws the key for `plot_trait_tree(..., legend_pos = "none")` in its own panel, as one row: for each ring (inner first) its name and a colour bar spanning its range, with the number of species with data beneath, then the no-data tile.
+#' @param key The list returned invisibly by `plot_trait_tree()`.
+#' @param cex Text size.
+#' @return Nothing; draws in the current panel.
+trait_tree_key <- function(key, cex = 0.85){
+  K <- length(key$ramps)
+  par(mar = c(0, 0, 0, 0)); plot.new(); plot.window(xlim = c(0, 1), ylim = c(0, 1))
+  w  <- c(rep(0.82 / K, K), 0.18)   # block widths: one per trait, then the no-data tile
+  x0 <- c(0, cumsum(w))[1:(K + 1)]
+  for (k in seq_len(K)) {
+    xl <- x0[k] + 0.01; xr <- x0[k] + w[k] - 0.025
+    text(xl, 0.80, key$names[k], adj = c(0, 0.5), cex = cex, col = "#191919")
+    text((xl + xr) / 2, 0.18, paste0("n = ", key$n[k]), adj = c(0.5, 0.5), cex = cex, col = "#666666")
+    xs <- seq(xl, xr, length.out = 102)
+    rect(xs[-102], 0.38, xs[-1], 0.62, col = key$ramps[[k]], border = NA)
+    text(xl, 0.18, formatC(key$range[[k]][1], format = "f", digits = key$digits[k]), adj = c(0, 0.5), cex = cex, col = "#666666")
+    text(xr, 0.18, formatC(key$range[[k]][2], format = "f", digits = key$digits[k]), adj = c(1, 0.5), cex = cex, col = "#666666")
+  }
+  xl <- x0[K + 1] + 0.01
+  asp <- diff(grconvertX(0:1, "user", "inches")) / diff(grconvertY(0:1, "user", "inches")) # inches per x unit relative to per y unit
+  rect(xl, 0.38, xl + 0.24 / asp, 0.62, col = "white", border = "#9a9a9a", lwd = 0.5)       # a square tile as tall as the colour bars
+  text(xl, 0.80, "No data", adj = c(0, 0.5), cex = cex, col = "#191919")
+  text(xl, 0.18, "(imputed)", adj = c(0, 0.5), cex = cex, col = "#666666")
 }
 
 #' @title phylo_corrs

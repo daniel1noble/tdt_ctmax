@@ -74,6 +74,7 @@ This predates the house compendium layout (`output/models`, `notes/`, `renv.lock
 - **A clean checkout cannot render**: `output/` is gitignored, so the fits and Figure 1 exist only on Dropbox.
 - **Packages:** R 4.6.2 / Quarto 1.7 locally. The setup chunk's `pacman::p_load()` would **install** missing packages (as of 2026-12-18 seven are missing: metafor, flextable, ggtree (Bioconductor), viridis, latex2exp, orchaRd, multcomp; only flextable is actually used, in `tbl-1`) — flag before rendering. The setup chunk also runs `rm(list = ls())`.
 - HTML renders (notes, reports) must set `embed-resources: true`.
+- **Project root:** there is no `.Rproj` (removed 2026-12-18); `here::here()` finds the root through `.git`, so run code from inside the repo.
 
 ## 5. Data and model decisions (settled with Daniel, 2026-12-18)
 
@@ -90,7 +91,7 @@ Do not quietly revisit; if you think one is wrong, make the case explicitly. All
 
 Earlier fixes (2026-12-18): species counts in the text (were miscounted); `extract_blups()` aligns phylogenetic and species BLUPs by name (they were added by position, 112/112 mismatched); Figure 1 typos; supplement species list (*D. rubida*, *kikkawai*); the ms called the ramping CTmax "static" and the TDT measures "dynamic".
 
-**Figure 1** (`fig-treesub`): (a) circular tree (`plot_trait_tree()`), one ring per trait (inside out: dynamic CTmax, static CTmax 1 h, CFL, z), each shaded light→dark by value in its own hue, empty tiles = no data; (b) observed vs estimated z with 95% credible intervals; (c) dynamic CTmax vs CFL.
+**Figure 1** (`fig-treesub`, 8.1 × 11.2 in, fills a Word page at 6.5 in wide): (a) circular tree (`plot_trait_tree(..., legend_pos = "none")`), one ring per trait (inside out: dynamic CTmax, static CTmax 1 h, CFL, z), each shaded light→dark by value in its own hue (blue, amber, aqua, orange — validated as adjacent pairs), empty tiles = no data; its key is drawn in a strip below by `trait_tree_key()`; (b) observed vs estimated z, posterior medians with 95% credible intervals; (c) dynamic CTmax vs CFL. Daniel's requests: large tip labels, ring label "z (TDT)" (plotmath superscripts render badly at that size), no legend title, uncertainty shown on estimates.
 
 **Still open** (`<!-- CHECK -->` comments in the ms): which paper(s) the "van heerwaarden PNAS" CTmax rows come from, and whether `@Heerwaarden2021` still belongs in the CTmax citation; the Results prose (H² "moderate to strong", the CTmax–CFL "reasonably strong" correlation and its heading) was written for the 2023 model and needs rereading against the refitted numbers; the source of *D. pseudoobscura*'s z.
 
