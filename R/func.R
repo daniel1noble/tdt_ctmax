@@ -264,13 +264,14 @@ total_corrs <- function(vcv, trait1, trait2){
 #' @param traits The response columns, in the order used in the model.
 #' @param trait The trait whose observed values define the held-out species.
 #' @param hold The traits set to missing together for a held-out species (e.g., z and static CTmax, which come from the same TDT curve).
+#' @param extra Extra fixed-effect terms appended to `~ -1 + trait` (e.g., a covariate on one trait); covariates must have no missing values.
 #' @param prior,nitt,burnin,thin Passed to MCMCglmm.
 #' @param cores Number of refits run in parallel (forked; use 1 on Windows).
 #' @return A data frame with, for each held-out species and each `hold` trait it has data for: the observed value, the posterior mean prediction and the 95% HPD prediction interval.
-loso_cv <- function(data, tree, traits, trait, hold = trait, prior, nitt, burnin, thin, cores = 1){
+loso_cv <- function(data, tree, traits, trait, hold = trait, extra = "", prior, nitt, burnin, thin, cores = 1){
 
   n    <- nrow(data)
-  form <- as.formula(paste0("cbind(", paste(traits, collapse = ", "), ") ~ -1 + trait"))
+  form <- as.formula(paste0("cbind(", paste(traits, collapse = ", "), ") ~ -1 + trait", extra))
   held <- which(!is.na(data[[trait]]))
 
   one_fold <- function(i){
